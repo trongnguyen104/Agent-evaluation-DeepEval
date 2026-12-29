@@ -1,0 +1,9 @@
+[project]
+name = "deepeval-agent-eval"
+version = "0.1.0"
+description = "Pipeline danh gia 2 AI agent (RAG + Tool-calling) bang DeepEval"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

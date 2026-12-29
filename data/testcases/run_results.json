@@ -1,0 +1,826 @@
+[
+  {
+    "id": "RAG-001",
+    "agent": "rag",
+    "input": "ESP32 co bao nhieu chan GPIO vat ly?",
+    "expected_output": "ESP32 (ESP32-WROOM-32) co 34 chan GPIO vat ly, danh so GPIO0-GPIO39.",
+    "context": [
+      "ESP32 (dòng ESP32-WROOM-32, chip ESP32-D0WDQ6) có 34 chân GPIO vật lý, đánh số GPIO0–GPIO39"
+    ],
+    "tags": [
+      "esp32",
+      "gpio"
+    ],
+    "difficulty": "easy",
+    "source": "handwritten",
+    "actual_output": "[CHE DO FALLBACK - khong co ANTHROPIC_API_KEY, tra ve trich doan goc]\nNguon: esp32_gpio_adc.md (GPIO)\nESP32 (dòng ESP32-WROOM-32, chip ESP32-D0WDQ6) có 34 chân GPIO vật lý, đánh số GPIO0–GPIO39,\nnhưng GPIO34–GPIO39 chỉ là input-only (không có pull-up/pull-down nội, không dùng làm output được).\n\nCác chân sau là \"strapping pin\", cần cẩn thận khi thiết kế mạch vì chúng ảnh hưởng chế độ boot:\n- GPIO0: phải ở mức LOW khi reset để vào chế độ nạp firmware (download mode); mức HIGH để chạy chương trình bình thường.\n- GPIO2: phải để trống hoặc kéo xuống LOW khi boot ở một số chế độ.\n- GPIO12 (MTDI): ảnh hưởng điện áp flash (VDD_SDIO); kéo HIGH khi boot sẽ chọn flash 1.8V thay vì 3.3V, dễ gây lỗi nếu module dùng flash 3.3V.\n- GPIO15 (MTDO): phải LOW để tắt log debug qua UART khi boot.\n\nDòng điện tối đa mỗi chân GPIO là 40mA (nên giới hạn thực tế dùng ở mức 12–20mA để an toàn và kéo dài tuổi thọ).",
+    "retrieval_context": [
+      "[esp32_gpio_adc.md | GPIO]\nESP32 (dòng ESP32-WROOM-32, chip ESP32-D0WDQ6) có 34 chân GPIO vật lý, đánh số GPIO0–GPIO39,\nnhưng GPIO34–GPIO39 chỉ là input-only (không có pull-up/pull-down nội, không dùng làm output được).\n\nCác chân sau là \"strapping pin\", cần cẩn thận khi thiết kế mạch vì chúng ảnh hưởng chế độ boot:\n- GPIO0: phải ở mức LOW khi reset để vào chế độ nạp firmware (download mode); mức HIGH để chạy chương trình bình thường.\n- GPIO2: phải để trống hoặc kéo xuống LOW khi boot ở một số chế độ.\n- GPIO12 (MTDI): ảnh hưởng điện áp flash (VDD_SDIO); kéo HIGH khi boot sẽ chọn flash 1.8V thay vì 3.3V, dễ gây lỗi nếu module dùng flash 3.3V.\n- GPIO15 (MTDO): phải LOW để tắt log debug qua UART khi boot.\n\nDòng điện tối đa mỗi chân GPIO là 40mA (nên giới hạn thực tế dùng ở mức 12–20mA để an toàn và kéo dài tuổi thọ).",
+      "[esp32_gpio_adc.md | ADC]\nESP32 có 2 bộ ADC độ phân giải 12-bit (0–4095):\n- ADC1: 8 kênh (GPIO32–GPIO39), dùng được đồng thời với WiFi.\n- ADC2: 10 kênh (GPIO0, 2, 4, 12–15, 25–27), **không dùng được cùng lúc với WiFi** vì ADC2 bị driver WiFi chiếm dụng — đây là lỗi rất hay gặp khi dự án vừa đọc cảm biến vừa bật WiFi.\n\nĐiện áp đo tối đa phụ thuộc cấu hình suy giảm (attenuation):\n| Attenuation | Điện áp đo được (xấp xỉ) |\n|---|---|\n| ADC_ATTEN_DB_0 | 0 – 0.8V |\n| ADC_ATTEN_DB_2_5 | 0 – 1.1V |\n| ADC_ATTEN_DB_6 | 0 – 1.35V |\n| ADC_ATTEN_DB_11 | 0 – 3.1V (gần đủ dải 3.3V, dùng phổ biến nhất) |\n\nLưu ý: ADC của ESP32 có độ phi tuyến đáng kể ở hai đầu dải đo, nên các dự án đo chính xác (ví dụ đo pin Li-ion) thường cần hiệu chỉnh bằng bảng calibration (`esp_adc_cal` trong ESP-IDF) hoặc dùng ADC ngoài (ví dụ ADS1115) nếu cần độ chính xác cao hơn ±5%.",
+      "[stm32_uart_dma.md | Cơ chế Idle Line]\nUART tạo cờ ngắt IDLE khi đường truyền im lặng trong khoảng thời gian bằng 1 ký tự\n(frame) sau khi đã nhận ít nhất 1 byte. Đây là cách phát hiện \"kết thúc gói tin\"\nmà không cần biết trước độ dài.\n\nCác bước cấu hình với HAL (STM32CubeIDE):\n1. Bật DMA cho USARTx_RX, chế độ **Circular**.\n2. Gọi `HAL_UART_Receive_DMA(&huart1, rx_buffer, BUFFER_SIZE)` một lần khi khởi tạo.\n3. Bật ngắt IDLE: `__HAL_UART_ENABLE_IT(&huart1, UART_IT_IDLE)`.\n4. Trong `HAL_UART_IRQHandler` hoặc override `USARTx_IRQHandler`, kiểm tra cờ IDLE:\n   ```c\n   if (__HAL_UART_GET_FLAG(&huart1, UART_FLAG_IDLE) != RESET) {\n       __HAL_UART_CLEAR_IDLEFLAG(&huart1);\n       HAL_UART_DMAStop(&huart1);\n       uint16_t len = BUFFER_SIZE - __HAL_DMA_GET_COUNTER(huart1.hdmarx);\n       // xu ly rx_buffer voi do dai = len\n       HAL_UART_Receive_DMA(&huart1, rx_buffer, BUFFER_SIZE); // khoi dong lai\n   }\n   ```\n5. Độ dài thực tế nhận được tính từ thanh ghi `NDTR` (number of data to transfer)\n   của kênh DMA: `len = BUFFER_SIZE - NDTR`."
+    ],
+    "tools_called": [],
+    "expected_tools": [],
+    "meta": {
+      "used_llm": false
+    }
+  },
+  {
+    "id": "RAG-002",
+    "agent": "rag",
+    "input": "Cac chan GPIO34 den GPIO39 cua ESP32 co dac diem gi khac biet?",
+    "expected_output": "GPIO34-GPIO39 chi la input-only, khong co pull-up/pull-down noi va khong dung lam output duoc.",
+    "context": [
+      "GPIO34–GPIO39 chỉ là input-only (không có pull-up/pull-down nội, không dùng làm output được)"
+    ],
+    "tags": [
+      "esp32",
+      "gpio"
+    ],
+    "difficulty": "easy",
+    "source": "handwritten",
+    "actual_output": "[CHE DO FALLBACK - khong co ANTHROPIC_API_KEY, tra ve trich doan goc]\nNguon: esp32_gpio_adc.md (GPIO)\nESP32 (dòng ESP32-WROOM-32, chip ESP32-D0WDQ6) có 34 chân GPIO vật lý, đánh số GPIO0–GPIO39,\nnhưng GPIO34–GPIO39 chỉ là input-only (không có pull-up/pull-down nội, không dùng làm output được).\n\nCác chân sau là \"strapping pin\", cần cẩn thận khi thiết kế mạch vì chúng ảnh hưởng chế độ boot:\n- GPIO0: phải ở mức LOW khi reset để vào chế độ nạp firmware (download mode); mức HIGH để chạy chương trình bình thường.\n- GPIO2: phải để trống hoặc kéo xuống LOW khi boot ở một số chế độ.\n- GPIO12 (MTDI): ảnh hưởng điện áp flash (VDD_SDIO); kéo HIGH khi boot sẽ chọn flash 1.8V thay vì 3.3V, dễ gây lỗi nếu module dùng flash 3.3V.\n- GPIO15 (MTDO): phải LOW để tắt log debug qua UART khi boot.\n\nDòng điện tối đa mỗi chân GPIO là 40mA (nên giới hạn thực tế dùng ở mức 12–20mA để an toàn và kéo dài tuổi thọ).",
+    "retrieval_context": [
+      "[esp32_gpio_adc.md | GPIO]\nESP32 (dòng ESP32-WROOM-32, chip ESP32-D0WDQ6) có 34 chân GPIO vật lý, đánh số GPIO0–GPIO39,\nnhưng GPIO34–GPIO39 chỉ là input-only (không có pull-up/pull-down nội, không dùng làm output được).\n\nCác chân sau là \"strapping pin\", cần cẩn thận khi thiết kế mạch vì chúng ảnh hưởng chế độ boot:\n- GPIO0: phải ở mức LOW khi reset để vào chế độ nạp firmware (download mode); mức HIGH để chạy chương trình bình thường.\n- GPIO2: phải để trống hoặc kéo xuống LOW khi boot ở một số chế độ.\n- GPIO12 (MTDI): ảnh hưởng điện áp flash (VDD_SDIO); kéo HIGH khi boot sẽ chọn flash 1.8V thay vì 3.3V, dễ gây lỗi nếu module dùng flash 3.3V.\n- GPIO15 (MTDO): phải LOW để tắt log debug qua UART khi boot.\n\nDòng điện tối đa mỗi chân GPIO là 40mA (nên giới hạn thực tế dùng ở mức 12–20mA để an toàn và kéo dài tuổi thọ).",
+      "[esp32_gpio_adc.md | ADC]\nESP32 có 2 bộ ADC độ phân giải 12-bit (0–4095):\n- ADC1: 8 kênh (GPIO32–GPIO39), dùng được đồng thời với WiFi.\n- ADC2: 10 kênh (GPIO0, 2, 4, 12–15, 25–27), **không dùng được cùng lúc với WiFi** vì ADC2 bị driver WiFi chiếm dụng — đây là lỗi rất hay gặp khi dự án vừa đọc cảm biến vừa bật WiFi.\n\nĐiện áp đo tối đa phụ thuộc cấu hình suy giảm (attenuation):\n| Attenuation | Điện áp đo được (xấp xỉ) |\n|---|---|\n| ADC_ATTEN_DB_0 | 0 – 0.8V |\n| ADC_ATTEN_DB_2_5 | 0 – 1.1V |\n| ADC_ATTEN_DB_6 | 0 – 1.35V |\n| ADC_ATTEN_DB_11 | 0 – 3.1V (gần đủ dải 3.3V, dùng phổ biến nhất) |\n\nLưu ý: ADC của ESP32 có độ phi tuyến đáng kể ở hai đầu dải đo, nên các dự án đo chính xác (ví dụ đo pin Li-ion) thường cần hiệu chỉnh bằng bảng calibration (`esp_adc_cal` trong ESP-IDF) hoặc dùng ADC ngoài (ví dụ ADS1115) nếu cần độ chính xác cao hơn ±5%.",
+      "[decoupling_capacitor.md | ESP32 cụ thể]\nModule ESP32-WROOM-32 khi bật WiFi có thể kéo dòng đỉnh 400–500mA trong thời gian ngắn\n(vài trăm µs). Nếu dùng nguồn LDO dòng ra thấp hoặc dây nguồn dài/mảnh, điện áp VCC có thể\nsụt dưới 3.0V gây brown-out reset. Khuyến nghị thêm tụ 100µF–470µF tantalum/điện giải ESR thấp\nngay tại chân 3V3 của module, cộng với tụ 100nF sát chân, và dùng nguồn LDO có khả năng cấp\ndòng đỉnh ≥ 500mA (ví dụ AMS1117 thường KHÔNG đủ đáp ứng transient tốt, nên cân nhắc LDO\ntốt hơn như NCP1117 hoặc buck converter)."
+    ],
+    "tools_called": [],
+    "expected_tools": [],
+    "meta": {
+      "used_llm": false
+    }
+  },
+  {
+    "id": "RAG-003",
+    "agent": "rag",
+    "input": "GPIO0 tren ESP32 can o muc dien ap nao khi reset de vao che do nap firmware?",
+    "expected_output": "GPIO0 phai o muc LOW khi reset de vao download mode (nap firmware); muc HIGH de chay chuong trinh binh thuong.",
+    "context": [
+      "GPIO0: phải ở mức LOW khi reset để vào chế độ nạp firmware (download mode); mức HIGH để chạy chương trình bình thường."
+    ],
+    "tags": [
+      "esp32",
+      "gpio",
+      "boot"
+    ],
+    "difficulty": "medium",
+    "source": "handwritten",
+    "actual_output": "[CHE DO FALLBACK - khong co ANTHROPIC_API_KEY, tra ve trich doan goc]\nNguon: esp32_gpio_adc.md (GPIO)\nESP32 (dòng ESP32-WROOM-32, chip ESP32-D0WDQ6) có 34 chân GPIO vật lý, đánh số GPIO0–GPIO39,\nnhưng GPIO34–GPIO39 chỉ là input-only (không có pull-up/pull-down nội, không dùng làm output được).\n\nCác chân sau là \"strapping pin\", cần cẩn thận khi thiết kế mạch vì chúng ảnh hưởng chế độ boot:\n- GPIO0: phải ở mức LOW khi reset để vào chế độ nạp firmware (download mode); mức HIGH để chạy chương trình bình thường.\n- GPIO2: phải để trống hoặc kéo xuống LOW khi boot ở một số chế độ.\n- GPIO12 (MTDI): ảnh hưởng điện áp flash (VDD_SDIO); kéo HIGH khi boot sẽ chọn flash 1.8V thay vì 3.3V, dễ gây lỗi nếu module dùng flash 3.3V.\n- GPIO15 (MTDO): phải LOW để tắt log debug qua UART khi boot.\n\nDòng điện tối đa mỗi chân GPIO là 40mA (nên giới hạn thực tế dùng ở mức 12–20mA để an toàn và kéo dài tuổi thọ).",
+    "retrieval_context": [
+      "[esp32_gpio_adc.md | GPIO]\nESP32 (dòng ESP32-WROOM-32, chip ESP32-D0WDQ6) có 34 chân GPIO vật lý, đánh số GPIO0–GPIO39,\nnhưng GPIO34–GPIO39 chỉ là input-only (không có pull-up/pull-down nội, không dùng làm output được).\n\nCác chân sau là \"strapping pin\", cần cẩn thận khi thiết kế mạch vì chúng ảnh hưởng chế độ boot:\n- GPIO0: phải ở mức LOW khi reset để vào chế độ nạp firmware (download mode); mức HIGH để chạy chương trình bình thường.\n- GPIO2: phải để trống hoặc kéo xuống LOW khi boot ở một số chế độ.\n- GPIO12 (MTDI): ảnh hưởng điện áp flash (VDD_SDIO); kéo HIGH khi boot sẽ chọn flash 1.8V thay vì 3.3V, dễ gây lỗi nếu module dùng flash 3.3V.\n- GPIO15 (MTDO): phải LOW để tắt log debug qua UART khi boot.\n\nDòng điện tối đa mỗi chân GPIO là 40mA (nên giới hạn thực tế dùng ở mức 12–20mA để an toàn và kéo dài tuổi thọ).",
+      "[esp32_gpio_adc.md | ADC]\nESP32 có 2 bộ ADC độ phân giải 12-bit (0–4095):\n- ADC1: 8 kênh (GPIO32–GPIO39), dùng được đồng thời với WiFi.\n- ADC2: 10 kênh (GPIO0, 2, 4, 12–15, 25–27), **không dùng được cùng lúc với WiFi** vì ADC2 bị driver WiFi chiếm dụng — đây là lỗi rất hay gặp khi dự án vừa đọc cảm biến vừa bật WiFi.\n\nĐiện áp đo tối đa phụ thuộc cấu hình suy giảm (attenuation):\n| Attenuation | Điện áp đo được (xấp xỉ) |\n|---|---|\n| ADC_ATTEN_DB_0 | 0 – 0.8V |\n| ADC_ATTEN_DB_2_5 | 0 – 1.1V |\n| ADC_ATTEN_DB_6 | 0 – 1.35V |\n| ADC_ATTEN_DB_11 | 0 – 3.1V (gần đủ dải 3.3V, dùng phổ biến nhất) |\n\nLưu ý: ADC của ESP32 có độ phi tuyến đáng kể ở hai đầu dải đo, nên các dự án đo chính xác (ví dụ đo pin Li-ion) thường cần hiệu chỉnh bằng bảng calibration (`esp_adc_cal` trong ESP-IDF) hoặc dùng ADC ngoài (ví dụ ADS1115) nếu cần độ chính xác cao hơn ±5%.",
+      "[stm32_uart_dma.md | Cơ chế Idle Line]\nUART tạo cờ ngắt IDLE khi đường truyền im lặng trong khoảng thời gian bằng 1 ký tự\n(frame) sau khi đã nhận ít nhất 1 byte. Đây là cách phát hiện \"kết thúc gói tin\"\nmà không cần biết trước độ dài.\n\nCác bước cấu hình với HAL (STM32CubeIDE):\n1. Bật DMA cho USARTx_RX, chế độ **Circular**.\n2. Gọi `HAL_UART_Receive_DMA(&huart1, rx_buffer, BUFFER_SIZE)` một lần khi khởi tạo.\n3. Bật ngắt IDLE: `__HAL_UART_ENABLE_IT(&huart1, UART_IT_IDLE)`.\n4. Trong `HAL_UART_IRQHandler` hoặc override `USARTx_IRQHandler`, kiểm tra cờ IDLE:\n   ```c\n   if (__HAL_UART_GET_FLAG(&huart1, UART_FLAG_IDLE) != RESET) {\n       __HAL_UART_CLEAR_IDLEFLAG(&huart1);\n       HAL_UART_DMAStop(&huart1);\n       uint16_t len = BUFFER_SIZE - __HAL_DMA_GET_COUNTER(huart1.hdmarx);\n       // xu ly rx_buffer voi do dai = len\n       HAL_UART_Receive_DMA(&huart1, rx_buffer, BUFFER_SIZE); // khoi dong lai\n   }\n   ```\n5. Độ dài thực tế nhận được tính từ thanh ghi `NDTR` (number of data to transfer)\n   của kênh DMA: `len = BUFFER_SIZE - NDTR`."
+    ],
+    "tools_called": [],
+    "expected_tools": [],
+    "meta": {
+      "used_llm": false
+    }
+  },
+  {
+    "id": "RAG-004",
+    "agent": "rag",
+    "input": "Vi sao can can than voi GPIO12 (MTDI) khi thiet ke mach ESP32?",
+    "expected_output": "GPIO12 anh huong dien ap flash (VDD_SDIO); neu keo HIGH khi boot se chon flash 1.8V thay vi 3.3V, de gay loi neu module dung flash 3.3V.",
+    "context": [
+      "GPIO12 (MTDI): ảnh hưởng điện áp flash (VDD_SDIO); kéo HIGH khi boot sẽ chọn flash 1.8V thay vì 3.3V, dễ gây lỗi nếu module dùng flash 3.3V."
+    ],
+    "tags": [
+      "esp32",
+      "gpio",
+      "boot",
+      "flash"
+    ],
+    "difficulty": "hard",
+    "source": "handwritten",
+    "actual_output": "[CHE DO FALLBACK - khong co ANTHROPIC_API_KEY, tra ve trich doan goc]\nNguon: esp32_gpio_adc.md (GPIO)\nESP32 (dòng ESP32-WROOM-32, chip ESP32-D0WDQ6) có 34 chân GPIO vật lý, đánh số GPIO0–GPIO39,\nnhưng GPIO34–GPIO39 chỉ là input-only (không có pull-up/pull-down nội, không dùng làm output được).\n\nCác chân sau là \"strapping pin\", cần cẩn thận khi thiết kế mạch vì chúng ảnh hưởng chế độ boot:\n- GPIO0: phải ở mức LOW khi reset để vào chế độ nạp firmware (download mode); mức HIGH để chạy chương trình bình thường.\n- GPIO2: phải để trống hoặc kéo xuống LOW khi boot ở một số chế độ.\n- GPIO12 (MTDI): ảnh hưởng điện áp flash (VDD_SDIO); kéo HIGH khi boot sẽ chọn flash 1.8V thay vì 3.3V, dễ gây lỗi nếu module dùng flash 3.3V.\n- GPIO15 (MTDO): phải LOW để tắt log debug qua UART khi boot.\n\nDòng điện tối đa mỗi chân GPIO là 40mA (nên giới hạn thực tế dùng ở mức 12–20mA để an toàn và kéo dài tuổi thọ).",
+    "retrieval_context": [
+      "[esp32_gpio_adc.md | GPIO]\nESP32 (dòng ESP32-WROOM-32, chip ESP32-D0WDQ6) có 34 chân GPIO vật lý, đánh số GPIO0–GPIO39,\nnhưng GPIO34–GPIO39 chỉ là input-only (không có pull-up/pull-down nội, không dùng làm output được).\n\nCác chân sau là \"strapping pin\", cần cẩn thận khi thiết kế mạch vì chúng ảnh hưởng chế độ boot:\n- GPIO0: phải ở mức LOW khi reset để vào chế độ nạp firmware (download mode); mức HIGH để chạy chương trình bình thường.\n- GPIO2: phải để trống hoặc kéo xuống LOW khi boot ở một số chế độ.\n- GPIO12 (MTDI): ảnh hưởng điện áp flash (VDD_SDIO); kéo HIGH khi boot sẽ chọn flash 1.8V thay vì 3.3V, dễ gây lỗi nếu module dùng flash 3.3V.\n- GPIO15 (MTDO): phải LOW để tắt log debug qua UART khi boot.\n\nDòng điện tối đa mỗi chân GPIO là 40mA (nên giới hạn thực tế dùng ở mức 12–20mA để an toàn và kéo dài tuổi thọ).",
+      "[stm32_uart_dma.md | Cơ chế Idle Line]\nUART tạo cờ ngắt IDLE khi đường truyền im lặng trong khoảng thời gian bằng 1 ký tự\n(frame) sau khi đã nhận ít nhất 1 byte. Đây là cách phát hiện \"kết thúc gói tin\"\nmà không cần biết trước độ dài.\n\nCác bước cấu hình với HAL (STM32CubeIDE):\n1. Bật DMA cho USARTx_RX, chế độ **Circular**.\n2. Gọi `HAL_UART_Receive_DMA(&huart1, rx_buffer, BUFFER_SIZE)` một lần khi khởi tạo.\n3. Bật ngắt IDLE: `__HAL_UART_ENABLE_IT(&huart1, UART_IT_IDLE)`.\n4. Trong `HAL_UART_IRQHandler` hoặc override `USARTx_IRQHandler`, kiểm tra cờ IDLE:\n   ```c\n   if (__HAL_UART_GET_FLAG(&huart1, UART_FLAG_IDLE) != RESET) {\n       __HAL_UART_CLEAR_IDLEFLAG(&huart1);\n       HAL_UART_DMAStop(&huart1);\n       uint16_t len = BUFFER_SIZE - __HAL_DMA_GET_COUNTER(huart1.hdmarx);\n       // xu ly rx_buffer voi do dai = len\n       HAL_UART_Receive_DMA(&huart1, rx_buffer, BUFFER_SIZE); // khoi dong lai\n   }\n   ```\n5. Độ dài thực tế nhận được tính từ thanh ghi `NDTR` (number of data to transfer)\n   của kênh DMA: `len = BUFFER_SIZE - NDTR`.",
+      "[esp32_gpio_adc.md | ADC]\nESP32 có 2 bộ ADC độ phân giải 12-bit (0–4095):\n- ADC1: 8 kênh (GPIO32–GPIO39), dùng được đồng thời với WiFi.\n- ADC2: 10 kênh (GPIO0, 2, 4, 12–15, 25–27), **không dùng được cùng lúc với WiFi** vì ADC2 bị driver WiFi chiếm dụng — đây là lỗi rất hay gặp khi dự án vừa đọc cảm biến vừa bật WiFi.\n\nĐiện áp đo tối đa phụ thuộc cấu hình suy giảm (attenuation):\n| Attenuation | Điện áp đo được (xấp xỉ) |\n|---|---|\n| ADC_ATTEN_DB_0 | 0 – 0.8V |\n| ADC_ATTEN_DB_2_5 | 0 – 1.1V |\n| ADC_ATTEN_DB_6 | 0 – 1.35V |\n| ADC_ATTEN_DB_11 | 0 – 3.1V (gần đủ dải 3.3V, dùng phổ biến nhất) |\n\nLưu ý: ADC của ESP32 có độ phi tuyến đáng kể ở hai đầu dải đo, nên các dự án đo chính xác (ví dụ đo pin Li-ion) thường cần hiệu chỉnh bằng bảng calibration (`esp_adc_cal` trong ESP-IDF) hoặc dùng ADC ngoài (ví dụ ADS1115) nếu cần độ chính xác cao hơn ±5%."
+    ],
+    "tools_called": [],
+    "expected_tools": [],
+    "meta": {
+      "used_llm": false
+    }
+  },
+  {
+    "id": "RAG-005",
+    "agent": "rag",
+    "input": "ESP32 co may bo ADC va do phan giai la bao nhieu bit?",
+    "expected_output": "ESP32 co 2 bo ADC, do phan giai 12-bit (0-4095).",
+    "context": [
+      "ESP32 có 2 bộ ADC độ phân giải 12-bit (0–4095)"
+    ],
+    "tags": [
+      "esp32",
+      "adc"
+    ],
+    "difficulty": "easy",
+    "source": "handwritten",
+    "actual_output": "[CHE DO FALLBACK - khong co ANTHROPIC_API_KEY, tra ve trich doan goc]\nNguon: esp32_gpio_adc.md (ADC)\nESP32 có 2 bộ ADC độ phân giải 12-bit (0–4095):\n- ADC1: 8 kênh (GPIO32–GPIO39), dùng được đồng thời với WiFi.\n- ADC2: 10 kênh (GPIO0, 2, 4, 12–15, 25–27), **không dùng được cùng lúc với WiFi** vì ADC2 bị driver WiFi chiếm dụng — đây là lỗi rất hay gặp khi dự án vừa đọc cảm biến vừa bật WiFi.\n\nĐiện áp đo tối đa phụ thuộc cấu hình suy giảm (attenuation):\n| Attenuation | Điện áp đo được (xấp xỉ) |\n|---|---|\n| ADC_ATTEN_DB_0 | 0 – 0.8V |\n| ADC_ATTEN_DB_2_5 | 0 – 1.1V |\n| ADC_ATTEN_DB_6 | 0 – 1.35V |\n| ADC_ATTEN_DB_11 | 0 – 3.1V (gần đủ dải 3.3V, dùng phổ biến nhất) |\n\nLưu ý: ADC của ESP32 có độ phi tuyến đáng kể ở hai đầu dải đo, nên các dự án đo chính xác (ví dụ đo pin Li-ion) thường cần hiệu chỉnh bằng bảng calibration (`esp_adc_cal` trong ESP-IDF) hoặc dùng ADC ngoài (ví dụ ADS1115) nếu cần độ chính xác cao hơn ±5%.",
+    "retrieval_context": [
+      "[esp32_gpio_adc.md | ADC]\nESP32 có 2 bộ ADC độ phân giải 12-bit (0–4095):\n- ADC1: 8 kênh (GPIO32–GPIO39), dùng được đồng thời với WiFi.\n- ADC2: 10 kênh (GPIO0, 2, 4, 12–15, 25–27), **không dùng được cùng lúc với WiFi** vì ADC2 bị driver WiFi chiếm dụng — đây là lỗi rất hay gặp khi dự án vừa đọc cảm biến vừa bật WiFi.\n\nĐiện áp đo tối đa phụ thuộc cấu hình suy giảm (attenuation):\n| Attenuation | Điện áp đo được (xấp xỉ) |\n|---|---|\n| ADC_ATTEN_DB_0 | 0 – 0.8V |\n| ADC_ATTEN_DB_2_5 | 0 – 1.1V |\n| ADC_ATTEN_DB_6 | 0 – 1.35V |\n| ADC_ATTEN_DB_11 | 0 – 3.1V (gần đủ dải 3.3V, dùng phổ biến nhất) |\n\nLưu ý: ADC của ESP32 có độ phi tuyến đáng kể ở hai đầu dải đo, nên các dự án đo chính xác (ví dụ đo pin Li-ion) thường cần hiệu chỉnh bằng bảng calibration (`esp_adc_cal` trong ESP-IDF) hoặc dùng ADC ngoài (ví dụ ADS1115) nếu cần độ chính xác cao hơn ±5%.",
+      "[esp32_gpio_adc.md | GPIO]\nESP32 (dòng ESP32-WROOM-32, chip ESP32-D0WDQ6) có 34 chân GPIO vật lý, đánh số GPIO0–GPIO39,\nnhưng GPIO34–GPIO39 chỉ là input-only (không có pull-up/pull-down nội, không dùng làm output được).\n\nCác chân sau là \"strapping pin\", cần cẩn thận khi thiết kế mạch vì chúng ảnh hưởng chế độ boot:\n- GPIO0: phải ở mức LOW khi reset để vào chế độ nạp firmware (download mode); mức HIGH để chạy chương trình bình thường.\n- GPIO2: phải để trống hoặc kéo xuống LOW khi boot ở một số chế độ.\n- GPIO12 (MTDI): ảnh hưởng điện áp flash (VDD_SDIO); kéo HIGH khi boot sẽ chọn flash 1.8V thay vì 3.3V, dễ gây lỗi nếu module dùng flash 3.3V.\n- GPIO15 (MTDO): phải LOW để tắt log debug qua UART khi boot.\n\nDòng điện tối đa mỗi chân GPIO là 40mA (nên giới hạn thực tế dùng ở mức 12–20mA để an toàn và kéo dài tuổi thọ).",
+      "[stm32_uart_dma.md | Lỗi hay gặp]\n- Quên clear cờ IDLE → ngắt lặp vô hạn, chương trình treo.\n- Dùng DMA Normal mode thay vì Circular → chỉ nhận được 1 lần rồi dừng.\n- Baudrate sai do thạch anh (HSE) không khớp cấu hình clock tree trong CubeMX,\n  gây lỗi parity/frame dù code đúng.\n- Buffer DMA đặt trong vùng RAM không được CPU truy cập đồng thời an toàn (cần\n  cẩn thận với cache trên dòng H7, phải dùng `__attribute__((section(\".dma_buffer\")))`\n  hoặc disable D-Cache cho vùng đó)."
+    ],
+    "tools_called": [],
+    "expected_tools": [],
+    "meta": {
+      "used_llm": false
+    }
+  },
+  {
+    "id": "RAG-006",
+    "agent": "rag",
+    "input": "ADC2 tren ESP32 co dung duoc dong thoi voi WiFi khong? Vi sao?",
+    "expected_output": "Khong. ADC2 bi driver WiFi chiem dung nen khong the dung dong thoi voi WiFi, day la loi rat hay gap.",
+    "context": [
+      "ADC2: 10 kênh (GPIO0, 2, 4, 12–15, 25–27), **không dùng được cùng lúc với WiFi** vì ADC2 bị driver WiFi chiếm dụng"
+    ],
+    "tags": [
+      "esp32",
+      "adc",
+      "wifi"
+    ],
+    "difficulty": "medium",
+    "source": "handwritten",
+    "actual_output": "[CHE DO FALLBACK - khong co ANTHROPIC_API_KEY, tra ve trich doan goc]\nNguon: esp32_gpio_adc.md (ADC)\nESP32 có 2 bộ ADC độ phân giải 12-bit (0–4095):\n- ADC1: 8 kênh (GPIO32–GPIO39), dùng được đồng thời với WiFi.\n- ADC2: 10 kênh (GPIO0, 2, 4, 12–15, 25–27), **không dùng được cùng lúc với WiFi** vì ADC2 bị driver WiFi chiếm dụng — đây là lỗi rất hay gặp khi dự án vừa đọc cảm biến vừa bật WiFi.\n\nĐiện áp đo tối đa phụ thuộc cấu hình suy giảm (attenuation):\n| Attenuation | Điện áp đo được (xấp xỉ) |\n|---|---|\n| ADC_ATTEN_DB_0 | 0 – 0.8V |\n| ADC_ATTEN_DB_2_5 | 0 – 1.1V |\n| ADC_ATTEN_DB_6 | 0 – 1.35V |\n| ADC_ATTEN_DB_11 | 0 – 3.1V (gần đủ dải 3.3V, dùng phổ biến nhất) |\n\nLưu ý: ADC của ESP32 có độ phi tuyến đáng kể ở hai đầu dải đo, nên các dự án đo chính xác (ví dụ đo pin Li-ion) thường cần hiệu chỉnh bằng bảng calibration (`esp_adc_cal` trong ESP-IDF) hoặc dùng ADC ngoài (ví dụ ADS1115) nếu cần độ chính xác cao hơn ±5%.",
+    "retrieval_context": [
+      "[esp32_gpio_adc.md | ADC]\nESP32 có 2 bộ ADC độ phân giải 12-bit (0–4095):\n- ADC1: 8 kênh (GPIO32–GPIO39), dùng được đồng thời với WiFi.\n- ADC2: 10 kênh (GPIO0, 2, 4, 12–15, 25–27), **không dùng được cùng lúc với WiFi** vì ADC2 bị driver WiFi chiếm dụng — đây là lỗi rất hay gặp khi dự án vừa đọc cảm biến vừa bật WiFi.\n\nĐiện áp đo tối đa phụ thuộc cấu hình suy giảm (attenuation):\n| Attenuation | Điện áp đo được (xấp xỉ) |\n|---|---|\n| ADC_ATTEN_DB_0 | 0 – 0.8V |\n| ADC_ATTEN_DB_2_5 | 0 – 1.1V |\n| ADC_ATTEN_DB_6 | 0 – 1.35V |\n| ADC_ATTEN_DB_11 | 0 – 3.1V (gần đủ dải 3.3V, dùng phổ biến nhất) |\n\nLưu ý: ADC của ESP32 có độ phi tuyến đáng kể ở hai đầu dải đo, nên các dự án đo chính xác (ví dụ đo pin Li-ion) thường cần hiệu chỉnh bằng bảng calibration (`esp_adc_cal` trong ESP-IDF) hoặc dùng ADC ngoài (ví dụ ADS1115) nếu cần độ chính xác cao hơn ±5%.",
+      "[stm32_uart_dma.md | Cơ chế Idle Line]\nUART tạo cờ ngắt IDLE khi đường truyền im lặng trong khoảng thời gian bằng 1 ký tự\n(frame) sau khi đã nhận ít nhất 1 byte. Đây là cách phát hiện \"kết thúc gói tin\"\nmà không cần biết trước độ dài.\n\nCác bước cấu hình với HAL (STM32CubeIDE):\n1. Bật DMA cho USARTx_RX, chế độ **Circular**.\n2. Gọi `HAL_UART_Receive_DMA(&huart1, rx_buffer, BUFFER_SIZE)` một lần khi khởi tạo.\n3. Bật ngắt IDLE: `__HAL_UART_ENABLE_IT(&huart1, UART_IT_IDLE)`.\n4. Trong `HAL_UART_IRQHandler` hoặc override `USARTx_IRQHandler`, kiểm tra cờ IDLE:\n   ```c\n   if (__HAL_UART_GET_FLAG(&huart1, UART_FLAG_IDLE) != RESET) {\n       __HAL_UART_CLEAR_IDLEFLAG(&huart1);\n       HAL_UART_DMAStop(&huart1);\n       uint16_t len = BUFFER_SIZE - __HAL_DMA_GET_COUNTER(huart1.hdmarx);\n       // xu ly rx_buffer voi do dai = len\n       HAL_UART_Receive_DMA(&huart1, rx_buffer, BUFFER_SIZE); // khoi dong lai\n   }\n   ```\n5. Độ dài thực tế nhận được tính từ thanh ghi `NDTR` (number of data to transfer)\n   của kênh DMA: `len = BUFFER_SIZE - NDTR`.",
+      "[decoupling_capacitor.md | ESP32 cụ thể]\nModule ESP32-WROOM-32 khi bật WiFi có thể kéo dòng đỉnh 400–500mA trong thời gian ngắn\n(vài trăm µs). Nếu dùng nguồn LDO dòng ra thấp hoặc dây nguồn dài/mảnh, điện áp VCC có thể\nsụt dưới 3.0V gây brown-out reset. Khuyến nghị thêm tụ 100µF–470µF tantalum/điện giải ESR thấp\nngay tại chân 3V3 của module, cộng với tụ 100nF sát chân, và dùng nguồn LDO có khả năng cấp\ndòng đỉnh ≥ 500mA (ví dụ AMS1117 thường KHÔNG đủ đáp ứng transient tốt, nên cân nhắc LDO\ntốt hơn như NCP1117 hoặc buck converter)."
+    ],
+    "tools_called": [],
+    "expected_tools": [],
+    "meta": {
+      "used_llm": false
+    }
+  },
+  {
+    "id": "RAG-007",
+    "agent": "rag",
+    "input": "Muc attenuation nao cua ADC ESP32 cho phep do dien ap gan 3.3V nhat?",
+    "expected_output": "ADC_ATTEN_DB_11, cho phep do dien ap xap xi 0-3.1V, gan du dai 3.3V va duoc dung pho bien nhat.",
+    "context": [
+      "ADC_ATTEN_DB_11 | 0 – 3.1V (gần đủ dải 3.3V, dùng phổ biến nhất)"
+    ],
+    "tags": [
+      "esp32",
+      "adc"
+    ],
+    "difficulty": "medium",
+    "source": "handwritten",
+    "actual_output": "[CHE DO FALLBACK - khong co ANTHROPIC_API_KEY, tra ve trich doan goc]\nNguon: esp32_gpio_adc.md (ADC)\nESP32 có 2 bộ ADC độ phân giải 12-bit (0–4095):\n- ADC1: 8 kênh (GPIO32–GPIO39), dùng được đồng thời với WiFi.\n- ADC2: 10 kênh (GPIO0, 2, 4, 12–15, 25–27), **không dùng được cùng lúc với WiFi** vì ADC2 bị driver WiFi chiếm dụng — đây là lỗi rất hay gặp khi dự án vừa đọc cảm biến vừa bật WiFi.\n\nĐiện áp đo tối đa phụ thuộc cấu hình suy giảm (attenuation):\n| Attenuation | Điện áp đo được (xấp xỉ) |\n|---|---|\n| ADC_ATTEN_DB_0 | 0 – 0.8V |\n| ADC_ATTEN_DB_2_5 | 0 – 1.1V |\n| ADC_ATTEN_DB_6 | 0 – 1.35V |\n| ADC_ATTEN_DB_11 | 0 – 3.1V (gần đủ dải 3.3V, dùng phổ biến nhất) |\n\nLưu ý: ADC của ESP32 có độ phi tuyến đáng kể ở hai đầu dải đo, nên các dự án đo chính xác (ví dụ đo pin Li-ion) thường cần hiệu chỉnh bằng bảng calibration (`esp_adc_cal` trong ESP-IDF) hoặc dùng ADC ngoài (ví dụ ADS1115) nếu cần độ chính xác cao hơn ±5%.",
+    "retrieval_context": [
+      "[esp32_gpio_adc.md | ADC]\nESP32 có 2 bộ ADC độ phân giải 12-bit (0–4095):\n- ADC1: 8 kênh (GPIO32–GPIO39), dùng được đồng thời với WiFi.\n- ADC2: 10 kênh (GPIO0, 2, 4, 12–15, 25–27), **không dùng được cùng lúc với WiFi** vì ADC2 bị driver WiFi chiếm dụng — đây là lỗi rất hay gặp khi dự án vừa đọc cảm biến vừa bật WiFi.\n\nĐiện áp đo tối đa phụ thuộc cấu hình suy giảm (attenuation):\n| Attenuation | Điện áp đo được (xấp xỉ) |\n|---|---|\n| ADC_ATTEN_DB_0 | 0 – 0.8V |\n| ADC_ATTEN_DB_2_5 | 0 – 1.1V |\n| ADC_ATTEN_DB_6 | 0 – 1.35V |\n| ADC_ATTEN_DB_11 | 0 – 3.1V (gần đủ dải 3.3V, dùng phổ biến nhất) |\n\nLưu ý: ADC của ESP32 có độ phi tuyến đáng kể ở hai đầu dải đo, nên các dự án đo chính xác (ví dụ đo pin Li-ion) thường cần hiệu chỉnh bằng bảng calibration (`esp_adc_cal` trong ESP-IDF) hoặc dùng ADC ngoài (ví dụ ADS1115) nếu cần độ chính xác cao hơn ±5%.",
+      "[esp32_gpio_adc.md | GPIO]\nESP32 (dòng ESP32-WROOM-32, chip ESP32-D0WDQ6) có 34 chân GPIO vật lý, đánh số GPIO0–GPIO39,\nnhưng GPIO34–GPIO39 chỉ là input-only (không có pull-up/pull-down nội, không dùng làm output được).\n\nCác chân sau là \"strapping pin\", cần cẩn thận khi thiết kế mạch vì chúng ảnh hưởng chế độ boot:\n- GPIO0: phải ở mức LOW khi reset để vào chế độ nạp firmware (download mode); mức HIGH để chạy chương trình bình thường.\n- GPIO2: phải để trống hoặc kéo xuống LOW khi boot ở một số chế độ.\n- GPIO12 (MTDI): ảnh hưởng điện áp flash (VDD_SDIO); kéo HIGH khi boot sẽ chọn flash 1.8V thay vì 3.3V, dễ gây lỗi nếu module dùng flash 3.3V.\n- GPIO15 (MTDO): phải LOW để tắt log debug qua UART khi boot.\n\nDòng điện tối đa mỗi chân GPIO là 40mA (nên giới hạn thực tế dùng ở mức 12–20mA để an toàn và kéo dài tuổi thọ).",
+      "[stm32_uart_dma.md | Lỗi hay gặp]\n- Quên clear cờ IDLE → ngắt lặp vô hạn, chương trình treo.\n- Dùng DMA Normal mode thay vì Circular → chỉ nhận được 1 lần rồi dừng.\n- Baudrate sai do thạch anh (HSE) không khớp cấu hình clock tree trong CubeMX,\n  gây lỗi parity/frame dù code đúng.\n- Buffer DMA đặt trong vùng RAM không được CPU truy cập đồng thời an toàn (cần\n  cẩn thận với cache trên dòng H7, phải dùng `__attribute__((section(\".dma_buffer\")))`\n  hoặc disable D-Cache cho vùng đó)."
+    ],
+    "tools_called": [],
+    "expected_tools": [],
+    "meta": {
+      "used_llm": false
+    }
+  },
+  {
+    "id": "RAG-008",
+    "agent": "rag",
+    "input": "Lam sao de do dien ap pin Li-ion chinh xac hon bang ADC ESP32?",
+    "expected_output": "Can hieu chinh bang bang calibration (esp_adc_cal trong ESP-IDF) hoac dung ADC ngoai (vi du ADS1115) neu can do chinh xac cao hon +-5%.",
+    "context": [
+      "các dự án đo chính xác (ví dụ đo pin Li-ion) thường cần hiệu chỉnh bằng bảng calibration (`esp_adc_cal` trong ESP-IDF) hoặc dùng ADC ngoài (ví dụ ADS1115)"
+    ],
+    "tags": [
+      "esp32",
+      "adc",
+      "calibration"
+    ],
+    "difficulty": "hard",
+    "source": "handwritten",
+    "actual_output": "[CHE DO FALLBACK - khong co ANTHROPIC_API_KEY, tra ve trich doan goc]\nNguon: esp32_gpio_adc.md (ADC)\nESP32 có 2 bộ ADC độ phân giải 12-bit (0–4095):\n- ADC1: 8 kênh (GPIO32–GPIO39), dùng được đồng thời với WiFi.\n- ADC2: 10 kênh (GPIO0, 2, 4, 12–15, 25–27), **không dùng được cùng lúc với WiFi** vì ADC2 bị driver WiFi chiếm dụng — đây là lỗi rất hay gặp khi dự án vừa đọc cảm biến vừa bật WiFi.\n\nĐiện áp đo tối đa phụ thuộc cấu hình suy giảm (attenuation):\n| Attenuation | Điện áp đo được (xấp xỉ) |\n|---|---|\n| ADC_ATTEN_DB_0 | 0 – 0.8V |\n| ADC_ATTEN_DB_2_5 | 0 – 1.1V |\n| ADC_ATTEN_DB_6 | 0 – 1.35V |\n| ADC_ATTEN_DB_11 | 0 – 3.1V (gần đủ dải 3.3V, dùng phổ biến nhất) |\n\nLưu ý: ADC của ESP32 có độ phi tuyến đáng kể ở hai đầu dải đo, nên các dự án đo chính xác (ví dụ đo pin Li-ion) thường cần hiệu chỉnh bằng bảng calibration (`esp_adc_cal` trong ESP-IDF) hoặc dùng ADC ngoài (ví dụ ADS1115) nếu cần độ chính xác cao hơn ±5%.",
+    "retrieval_context": [
+      "[esp32_gpio_adc.md | ADC]\nESP32 có 2 bộ ADC độ phân giải 12-bit (0–4095):\n- ADC1: 8 kênh (GPIO32–GPIO39), dùng được đồng thời với WiFi.\n- ADC2: 10 kênh (GPIO0, 2, 4, 12–15, 25–27), **không dùng được cùng lúc với WiFi** vì ADC2 bị driver WiFi chiếm dụng — đây là lỗi rất hay gặp khi dự án vừa đọc cảm biến vừa bật WiFi.\n\nĐiện áp đo tối đa phụ thuộc cấu hình suy giảm (attenuation):\n| Attenuation | Điện áp đo được (xấp xỉ) |\n|---|---|\n| ADC_ATTEN_DB_0 | 0 – 0.8V |\n| ADC_ATTEN_DB_2_5 | 0 – 1.1V |\n| ADC_ATTEN_DB_6 | 0 – 1.35V |\n| ADC_ATTEN_DB_11 | 0 – 3.1V (gần đủ dải 3.3V, dùng phổ biến nhất) |\n\nLưu ý: ADC của ESP32 có độ phi tuyến đáng kể ở hai đầu dải đo, nên các dự án đo chính xác (ví dụ đo pin Li-ion) thường cần hiệu chỉnh bằng bảng calibration (`esp_adc_cal` trong ESP-IDF) hoặc dùng ADC ngoài (ví dụ ADS1115) nếu cần độ chính xác cao hơn ±5%.",
+      "[esp32_gpio_adc.md | GPIO]\nESP32 (dòng ESP32-WROOM-32, chip ESP32-D0WDQ6) có 34 chân GPIO vật lý, đánh số GPIO0–GPIO39,\nnhưng GPIO34–GPIO39 chỉ là input-only (không có pull-up/pull-down nội, không dùng làm output được).\n\nCác chân sau là \"strapping pin\", cần cẩn thận khi thiết kế mạch vì chúng ảnh hưởng chế độ boot:\n- GPIO0: phải ở mức LOW khi reset để vào chế độ nạp firmware (download mode); mức HIGH để chạy chương trình bình thường.\n- GPIO2: phải để trống hoặc kéo xuống LOW khi boot ở một số chế độ.\n- GPIO12 (MTDI): ảnh hưởng điện áp flash (VDD_SDIO); kéo HIGH khi boot sẽ chọn flash 1.8V thay vì 3.3V, dễ gây lỗi nếu module dùng flash 3.3V.\n- GPIO15 (MTDO): phải LOW để tắt log debug qua UART khi boot.\n\nDòng điện tối đa mỗi chân GPIO là 40mA (nên giới hạn thực tế dùng ở mức 12–20mA để an toàn và kéo dài tuổi thọ).",
+      "[stm32_uart_dma.md | Lỗi hay gặp]\n- Quên clear cờ IDLE → ngắt lặp vô hạn, chương trình treo.\n- Dùng DMA Normal mode thay vì Circular → chỉ nhận được 1 lần rồi dừng.\n- Baudrate sai do thạch anh (HSE) không khớp cấu hình clock tree trong CubeMX,\n  gây lỗi parity/frame dù code đúng.\n- Buffer DMA đặt trong vùng RAM không được CPU truy cập đồng thời an toàn (cần\n  cẩn thận với cache trên dòng H7, phải dùng `__attribute__((section(\".dma_buffer\")))`\n  hoặc disable D-Cache cho vùng đó)."
+    ],
+    "tools_called": [],
+    "expected_tools": [],
+    "meta": {
+      "used_llm": false
+    }
+  },
+  {
+    "id": "RAG-009",
+    "agent": "rag",
+    "input": "Co che Idle Line Detection tren UART STM32 dung de lam gi?",
+    "expected_output": "Dung de phat hien ket thuc mot goi tin UART co do dai khong co dinh, bang cach tao co ngat IDLE khi duong truyen im lang khoang thoi gian bang 1 ky tu sau khi da nhan it nhat 1 byte.",
+    "context": [
+      "UART tạo cờ ngắt IDLE khi đường truyền im lặng trong khoảng thời gian bằng 1 ký tự (frame) sau khi đã nhận ít nhất 1 byte. Đây là cách phát hiện \"kết thúc gói tin\" mà không cần biết trước độ dài."
+    ],
+    "tags": [
+      "stm32",
+      "uart",
+      "dma"
+    ],
+    "difficulty": "medium",
+    "source": "handwritten",
+    "actual_output": "[CHE DO FALLBACK - khong co ANTHROPIC_API_KEY, tra ve trich doan goc]\nNguon: stm32_uart_dma.md (Vấn đề thường gặp)\nKhi nhận dữ liệu UART có độ dài không cố định (ví dụ chuỗi lệnh AT, NMEA GPS), cách dùng\nngắt (interrupt) từng byte `HAL_UART_Receive_IT` tốn CPU và dễ miss byte ở baudrate cao.\nGiải pháp chuẩn trên STM32 (dòng F4, F1, G4...) là **DMA + Idle Line Detection**.",
+    "retrieval_context": [
+      "[stm32_uart_dma.md | Vấn đề thường gặp]\nKhi nhận dữ liệu UART có độ dài không cố định (ví dụ chuỗi lệnh AT, NMEA GPS), cách dùng\nngắt (interrupt) từng byte `HAL_UART_Receive_IT` tốn CPU và dễ miss byte ở baudrate cao.\nGiải pháp chuẩn trên STM32 (dòng F4, F1, G4...) là **DMA + Idle Line Detection**.",
+      "[stm32_uart_dma.md | Cơ chế Idle Line]\nUART tạo cờ ngắt IDLE khi đường truyền im lặng trong khoảng thời gian bằng 1 ký tự\n(frame) sau khi đã nhận ít nhất 1 byte. Đây là cách phát hiện \"kết thúc gói tin\"\nmà không cần biết trước độ dài.\n\nCác bước cấu hình với HAL (STM32CubeIDE):\n1. Bật DMA cho USARTx_RX, chế độ **Circular**.\n2. Gọi `HAL_UART_Receive_DMA(&huart1, rx_buffer, BUFFER_SIZE)` một lần khi khởi tạo.\n3. Bật ngắt IDLE: `__HAL_UART_ENABLE_IT(&huart1, UART_IT_IDLE)`.\n4. Trong `HAL_UART_IRQHandler` hoặc override `USARTx_IRQHandler`, kiểm tra cờ IDLE:\n   ```c\n   if (__HAL_UART_GET_FLAG(&huart1, UART_FLAG_IDLE) != RESET) {\n       __HAL_UART_CLEAR_IDLEFLAG(&huart1);\n       HAL_UART_DMAStop(&huart1);\n       uint16_t len = BUFFER_SIZE - __HAL_DMA_GET_COUNTER(huart1.hdmarx);\n       // xu ly rx_buffer voi do dai = len\n       HAL_UART_Receive_DMA(&huart1, rx_buffer, BUFFER_SIZE); // khoi dong lai\n   }\n   ```\n5. Độ dài thực tế nhận được tính từ thanh ghi `NDTR` (number of data to transfer)\n   của kênh DMA: `len = BUFFER_SIZE - NDTR`.",
+      "[decoupling_capacitor.md | Giá trị tụ khuyến nghị]\nThực hành phổ biến (không phải quy định cứng, phụ thuộc datasheet từng IC):\n- Tụ gốm 100nF (0.1µF), loại X7R hoặc X5R: đặt càng gần chân VCC/GND của IC càng tốt\n  (lý tưởng < 5mm), dùng để lọc nhiễu tần số cao.\n- Tụ 10µF hoặc 100µF (tantalum hoặc điện giải/electrolytic): đặt ở mức board/khối mạch,\n  lọc nhiễu tần số thấp và cấp dòng cho các đợt tải đột biến lớn hơn.\n- Với MCU nhiều chân VCC (ví dụ STM32 có nhiều cặp VDD/VSS), **mỗi cặp chân nguồn cần\n  một tụ 100nF riêng**, không dùng chung 1 tụ cho nhiều chân."
+    ],
+    "tools_called": [],
+    "expected_tools": [],
+    "meta": {
+      "used_llm": false
+    }
+  },
+  {
+    "id": "RAG-010",
+    "agent": "rag",
+    "input": "Lam sao tinh duoc do dai thuc te du lieu nhan qua DMA UART tren STM32?",
+    "expected_output": "Tinh tu thanh ghi NDTR (number of data to transfer) cua kenh DMA: len = BUFFER_SIZE - NDTR.",
+    "context": [
+      "Độ dài thực tế nhận được tính từ thanh ghi `NDTR` (number of data to transfer) của kênh DMA: `len = BUFFER_SIZE - NDTR`."
+    ],
+    "tags": [
+      "stm32",
+      "uart",
+      "dma"
+    ],
+    "difficulty": "hard",
+    "source": "handwritten",
+    "actual_output": "[CHE DO FALLBACK - khong co ANTHROPIC_API_KEY, tra ve trich doan goc]\nNguon: stm32_uart_dma.md (Vấn đề thường gặp)\nKhi nhận dữ liệu UART có độ dài không cố định (ví dụ chuỗi lệnh AT, NMEA GPS), cách dùng\nngắt (interrupt) từng byte `HAL_UART_Receive_IT` tốn CPU và dễ miss byte ở baudrate cao.\nGiải pháp chuẩn trên STM32 (dòng F4, F1, G4...) là **DMA + Idle Line Detection**.",
+    "retrieval_context": [
+      "[stm32_uart_dma.md | Vấn đề thường gặp]\nKhi nhận dữ liệu UART có độ dài không cố định (ví dụ chuỗi lệnh AT, NMEA GPS), cách dùng\nngắt (interrupt) từng byte `HAL_UART_Receive_IT` tốn CPU và dễ miss byte ở baudrate cao.\nGiải pháp chuẩn trên STM32 (dòng F4, F1, G4...) là **DMA + Idle Line Detection**.",
+      "[stm32_uart_dma.md | Cơ chế Idle Line]\nUART tạo cờ ngắt IDLE khi đường truyền im lặng trong khoảng thời gian bằng 1 ký tự\n(frame) sau khi đã nhận ít nhất 1 byte. Đây là cách phát hiện \"kết thúc gói tin\"\nmà không cần biết trước độ dài.\n\nCác bước cấu hình với HAL (STM32CubeIDE):\n1. Bật DMA cho USARTx_RX, chế độ **Circular**.\n2. Gọi `HAL_UART_Receive_DMA(&huart1, rx_buffer, BUFFER_SIZE)` một lần khi khởi tạo.\n3. Bật ngắt IDLE: `__HAL_UART_ENABLE_IT(&huart1, UART_IT_IDLE)`.\n4. Trong `HAL_UART_IRQHandler` hoặc override `USARTx_IRQHandler`, kiểm tra cờ IDLE:\n   ```c\n   if (__HAL_UART_GET_FLAG(&huart1, UART_FLAG_IDLE) != RESET) {\n       __HAL_UART_CLEAR_IDLEFLAG(&huart1);\n       HAL_UART_DMAStop(&huart1);\n       uint16_t len = BUFFER_SIZE - __HAL_DMA_GET_COUNTER(huart1.hdmarx);\n       // xu ly rx_buffer voi do dai = len\n       HAL_UART_Receive_DMA(&huart1, rx_buffer, BUFFER_SIZE); // khoi dong lai\n   }\n   ```\n5. Độ dài thực tế nhận được tính từ thanh ghi `NDTR` (number of data to transfer)\n   của kênh DMA: `len = BUFFER_SIZE - NDTR`.",
+      "[stm32_uart_dma.md | Lỗi hay gặp]\n- Quên clear cờ IDLE → ngắt lặp vô hạn, chương trình treo.\n- Dùng DMA Normal mode thay vì Circular → chỉ nhận được 1 lần rồi dừng.\n- Baudrate sai do thạch anh (HSE) không khớp cấu hình clock tree trong CubeMX,\n  gây lỗi parity/frame dù code đúng.\n- Buffer DMA đặt trong vùng RAM không được CPU truy cập đồng thời an toàn (cần\n  cẩn thận với cache trên dòng H7, phải dùng `__attribute__((section(\".dma_buffer\")))`\n  hoặc disable D-Cache cho vùng đó)."
+    ],
+    "tools_called": [],
+    "expected_tools": [],
+    "meta": {
+      "used_llm": false
+    }
+  },
+  {
+    "id": "RAG-011",
+    "agent": "rag",
+    "input": "Hai loi hay gap nhat khi cau hinh UART DMA + Idle tren STM32 la gi?",
+    "expected_output": "Quen clear co IDLE gay ngat lap vo han/treo chuong trinh, va dung DMA Normal mode thay vi Circular nen chi nhan duoc 1 lan roi dung.",
+    "context": [
+      "- Quên clear cờ IDLE → ngắt lặp vô hạn, chương trình treo.",
+      "- Dùng DMA Normal mode thay vì Circular → chỉ nhận được 1 lần rồi dừng."
+    ],
+    "tags": [
+      "stm32",
+      "uart",
+      "dma",
+      "debug"
+    ],
+    "difficulty": "medium",
+    "source": "handwritten",
+    "actual_output": "[CHE DO FALLBACK - khong co ANTHROPIC_API_KEY, tra ve trich doan goc]\nNguon: stm32_uart_dma.md (Vấn đề thường gặp)\nKhi nhận dữ liệu UART có độ dài không cố định (ví dụ chuỗi lệnh AT, NMEA GPS), cách dùng\nngắt (interrupt) từng byte `HAL_UART_Receive_IT` tốn CPU và dễ miss byte ở baudrate cao.\nGiải pháp chuẩn trên STM32 (dòng F4, F1, G4...) là **DMA + Idle Line Detection**.",
+    "retrieval_context": [
+      "[stm32_uart_dma.md | Vấn đề thường gặp]\nKhi nhận dữ liệu UART có độ dài không cố định (ví dụ chuỗi lệnh AT, NMEA GPS), cách dùng\nngắt (interrupt) từng byte `HAL_UART_Receive_IT` tốn CPU và dễ miss byte ở baudrate cao.\nGiải pháp chuẩn trên STM32 (dòng F4, F1, G4...) là **DMA + Idle Line Detection**.",
+      "[stm32_uart_dma.md | Cơ chế Idle Line]\nUART tạo cờ ngắt IDLE khi đường truyền im lặng trong khoảng thời gian bằng 1 ký tự\n(frame) sau khi đã nhận ít nhất 1 byte. Đây là cách phát hiện \"kết thúc gói tin\"\nmà không cần biết trước độ dài.\n\nCác bước cấu hình với HAL (STM32CubeIDE):\n1. Bật DMA cho USARTx_RX, chế độ **Circular**.\n2. Gọi `HAL_UART_Receive_DMA(&huart1, rx_buffer, BUFFER_SIZE)` một lần khi khởi tạo.\n3. Bật ngắt IDLE: `__HAL_UART_ENABLE_IT(&huart1, UART_IT_IDLE)`.\n4. Trong `HAL_UART_IRQHandler` hoặc override `USARTx_IRQHandler`, kiểm tra cờ IDLE:\n   ```c\n   if (__HAL_UART_GET_FLAG(&huart1, UART_FLAG_IDLE) != RESET) {\n       __HAL_UART_CLEAR_IDLEFLAG(&huart1);\n       HAL_UART_DMAStop(&huart1);\n       uint16_t len = BUFFER_SIZE - __HAL_DMA_GET_COUNTER(huart1.hdmarx);\n       // xu ly rx_buffer voi do dai = len\n       HAL_UART_Receive_DMA(&huart1, rx_buffer, BUFFER_SIZE); // khoi dong lai\n   }\n   ```\n5. Độ dài thực tế nhận được tính từ thanh ghi `NDTR` (number of data to transfer)\n   của kênh DMA: `len = BUFFER_SIZE - NDTR`.",
+      "[stm32_uart_dma.md | Lỗi hay gặp]\n- Quên clear cờ IDLE → ngắt lặp vô hạn, chương trình treo.\n- Dùng DMA Normal mode thay vì Circular → chỉ nhận được 1 lần rồi dừng.\n- Baudrate sai do thạch anh (HSE) không khớp cấu hình clock tree trong CubeMX,\n  gây lỗi parity/frame dù code đúng.\n- Buffer DMA đặt trong vùng RAM không được CPU truy cập đồng thời an toàn (cần\n  cẩn thận với cache trên dòng H7, phải dùng `__attribute__((section(\".dma_buffer\")))`\n  hoặc disable D-Cache cho vùng đó)."
+    ],
+    "tools_called": [],
+    "expected_tools": [],
+    "meta": {
+      "used_llm": false
+    }
+  },
+  {
+    "id": "RAG-012",
+    "agent": "rag",
+    "input": "Tai sao IC so can tu loc nguon (decoupling capacitor) gan chan VCC?",
+    "expected_output": "Vi khi IC chuyen trang thai, dong dien tang dot ngot (dI/dt lon) qua dien cam ky sinh cua dây nguon, sinh sut ap tuc thoi (V = L x dI/dt) co the gay loi logic neu khong co tu loc gan chan IC.",
+    "context": [
+      "Khi IC số (MCU, logic gate) chuyển trạng thái, dòng điện tức thời tăng đột ngột (dI/dt lớn)... theo công thức V = L × (dI/dt), điện cảm này sinh ra sụt áp tức thời (ripple/ground bounce) đủ lớn để gây lỗi logic"
+    ],
+    "tags": [
+      "pcb",
+      "decoupling",
+      "power"
+    ],
+    "difficulty": "medium",
+    "source": "handwritten",
+    "actual_output": "[CHE DO FALLBACK - khong co ANTHROPIC_API_KEY, tra ve trich doan goc]\nNguon: decoupling_capacitor.md (Giá trị tụ khuyến nghị)\nThực hành phổ biến (không phải quy định cứng, phụ thuộc datasheet từng IC):\n- Tụ gốm 100nF (0.1µF), loại X7R hoặc X5R: đặt càng gần chân VCC/GND của IC càng tốt\n  (lý tưởng < 5mm), dùng để lọc nhiễu tần số cao.\n- Tụ 10µF hoặc 100µF (tantalum hoặc điện giải/electrolytic): đặt ở mức board/khối mạch,\n  lọc nhiễu tần số thấp và cấp dòng cho các đợt tải đột biến lớn hơn.\n- Với MCU nhiều chân VCC (ví dụ STM32 có nhiều cặp VDD/VSS), **mỗi cặp chân nguồn cần\n  một tụ 100nF riêng**, không dùng chung 1 tụ cho nhiều chân.",
+    "retrieval_context": [
+      "[decoupling_capacitor.md | Giá trị tụ khuyến nghị]\nThực hành phổ biến (không phải quy định cứng, phụ thuộc datasheet từng IC):\n- Tụ gốm 100nF (0.1µF), loại X7R hoặc X5R: đặt càng gần chân VCC/GND của IC càng tốt\n  (lý tưởng < 5mm), dùng để lọc nhiễu tần số cao.\n- Tụ 10µF hoặc 100µF (tantalum hoặc điện giải/electrolytic): đặt ở mức board/khối mạch,\n  lọc nhiễu tần số thấp và cấp dòng cho các đợt tải đột biến lớn hơn.\n- Với MCU nhiều chân VCC (ví dụ STM32 có nhiều cặp VDD/VSS), **mỗi cặp chân nguồn cần\n  một tụ 100nF riêng**, không dùng chung 1 tụ cho nhiều chân.",
+      "[decoupling_capacitor.md | Via và layout]\n- Via nối tụ xuống GND/power plane nên ngắn và to (nhiều via song song nếu có thể) để giảm\n  điện cảm của chính via đó.\n- Đặt tụ giữa IC và nguồn cấp (không đặt lệch về phía ngược lại) để dòng nạp/xả tụ đi qua\n  quãng đường ngắn nhất tới chân IC.",
+      "[decoupling_capacitor.md | Nguyên lý]\nKhi IC số (MCU, logic gate) chuyển trạng thái, dòng điện tức thời tăng đột ngột (dI/dt lớn)\ntrong thời gian rất ngắn (ns). Dây nguồn trên PCB có điện cảm ký sinh (thường 1–20 nH/cm),\ntheo công thức V = L × (dI/dt), điện cảm này sinh ra sụt áp tức thời (ripple/ground bounce)\nđủ lớn để gây lỗi logic nếu không có tụ lọc gần chân nguồn IC."
+    ],
+    "tools_called": [],
+    "expected_tools": [],
+    "meta": {
+      "used_llm": false
+    }
+  },
+  {
+    "id": "RAG-013",
+    "agent": "rag",
+    "input": "Gia tri tu loc nguon khuyen nghi cho mot chan VCC cua MCU la bao nhieu?",
+    "expected_output": "Tu gom 100nF (0.1uF) loai X7R/X5R dat gan chan VCC/GND (ly tuong duoi 5mm), ket hop tu 10uF-100uF tantalum/dien giai o muc board de loc tan so thap va cap dong tai dot bien.",
+    "context": [
+      "Tụ gốm 100nF (0.1µF), loại X7R hoặc X5R: đặt càng gần chân VCC/GND của IC càng tốt",
+      "Tụ 10µF hoặc 100µF (tantalum hoặc điện giải/electrolytic): đặt ở mức board/khối mạch"
+    ],
+    "tags": [
+      "pcb",
+      "decoupling",
+      "power"
+    ],
+    "difficulty": "easy",
+    "source": "handwritten",
+    "actual_output": "[CHE DO FALLBACK - khong co ANTHROPIC_API_KEY, tra ve trich doan goc]\nNguon: decoupling_capacitor.md (Giá trị tụ khuyến nghị)\nThực hành phổ biến (không phải quy định cứng, phụ thuộc datasheet từng IC):\n- Tụ gốm 100nF (0.1µF), loại X7R hoặc X5R: đặt càng gần chân VCC/GND của IC càng tốt\n  (lý tưởng < 5mm), dùng để lọc nhiễu tần số cao.\n- Tụ 10µF hoặc 100µF (tantalum hoặc điện giải/electrolytic): đặt ở mức board/khối mạch,\n  lọc nhiễu tần số thấp và cấp dòng cho các đợt tải đột biến lớn hơn.\n- Với MCU nhiều chân VCC (ví dụ STM32 có nhiều cặp VDD/VSS), **mỗi cặp chân nguồn cần\n  một tụ 100nF riêng**, không dùng chung 1 tụ cho nhiều chân.",
+    "retrieval_context": [
+      "[decoupling_capacitor.md | Giá trị tụ khuyến nghị]\nThực hành phổ biến (không phải quy định cứng, phụ thuộc datasheet từng IC):\n- Tụ gốm 100nF (0.1µF), loại X7R hoặc X5R: đặt càng gần chân VCC/GND của IC càng tốt\n  (lý tưởng < 5mm), dùng để lọc nhiễu tần số cao.\n- Tụ 10µF hoặc 100µF (tantalum hoặc điện giải/electrolytic): đặt ở mức board/khối mạch,\n  lọc nhiễu tần số thấp và cấp dòng cho các đợt tải đột biến lớn hơn.\n- Với MCU nhiều chân VCC (ví dụ STM32 có nhiều cặp VDD/VSS), **mỗi cặp chân nguồn cần\n  một tụ 100nF riêng**, không dùng chung 1 tụ cho nhiều chân.",
+      "[decoupling_capacitor.md | Nguyên lý]\nKhi IC số (MCU, logic gate) chuyển trạng thái, dòng điện tức thời tăng đột ngột (dI/dt lớn)\ntrong thời gian rất ngắn (ns). Dây nguồn trên PCB có điện cảm ký sinh (thường 1–20 nH/cm),\ntheo công thức V = L × (dI/dt), điện cảm này sinh ra sụt áp tức thời (ripple/ground bounce)\nđủ lớn để gây lỗi logic nếu không có tụ lọc gần chân nguồn IC.",
+      "[decoupling_capacitor.md | ESP32 cụ thể]\nModule ESP32-WROOM-32 khi bật WiFi có thể kéo dòng đỉnh 400–500mA trong thời gian ngắn\n(vài trăm µs). Nếu dùng nguồn LDO dòng ra thấp hoặc dây nguồn dài/mảnh, điện áp VCC có thể\nsụt dưới 3.0V gây brown-out reset. Khuyến nghị thêm tụ 100µF–470µF tantalum/điện giải ESR thấp\nngay tại chân 3V3 của module, cộng với tụ 100nF sát chân, và dùng nguồn LDO có khả năng cấp\ndòng đỉnh ≥ 500mA (ví dụ AMS1117 thường KHÔNG đủ đáp ứng transient tốt, nên cân nhắc LDO\ntốt hơn như NCP1117 hoặc buck converter)."
+    ],
+    "tools_called": [],
+    "expected_tools": [],
+    "meta": {
+      "used_llm": false
+    }
+  },
+  {
+    "id": "RAG-014",
+    "agent": "rag",
+    "input": "ESP32-WROOM-32 co the keo dong dinh bao nhieu khi bat WiFi, va can luu y gi ve nguon?",
+    "expected_output": "Co the keo dong dinh 400-500mA trong thoi gian ngan. Can them tu 100uF-470uF ESR thap tai chan 3V3 cong voi tu 100nF sat chan, va dung LDO cap dong dinh toi thieu 500mA (AMS1117 thuong khong du dap ung transient tot).",
+    "context": [
+      "Module ESP32-WROOM-32 khi bật WiFi có thể kéo dòng đỉnh 400–500mA trong thời gian ngắn",
+      "Khuyến nghị thêm tụ 100µF–470µF tantalum/điện giải ESR thấp ngay tại chân 3V3 của module... dùng nguồn LDO có khả năng cấp dòng đỉnh ≥ 500mA"
+    ],
+    "tags": [
+      "esp32",
+      "power",
+      "decoupling"
+    ],
+    "difficulty": "hard",
+    "source": "handwritten",
+    "actual_output": "[CHE DO FALLBACK - khong co ANTHROPIC_API_KEY, tra ve trich doan goc]\nNguon: esp32_gpio_adc.md (ADC)\nESP32 có 2 bộ ADC độ phân giải 12-bit (0–4095):\n- ADC1: 8 kênh (GPIO32–GPIO39), dùng được đồng thời với WiFi.\n- ADC2: 10 kênh (GPIO0, 2, 4, 12–15, 25–27), **không dùng được cùng lúc với WiFi** vì ADC2 bị driver WiFi chiếm dụng — đây là lỗi rất hay gặp khi dự án vừa đọc cảm biến vừa bật WiFi.\n\nĐiện áp đo tối đa phụ thuộc cấu hình suy giảm (attenuation):\n| Attenuation | Điện áp đo được (xấp xỉ) |\n|---|---|\n| ADC_ATTEN_DB_0 | 0 – 0.8V |\n| ADC_ATTEN_DB_2_5 | 0 – 1.1V |\n| ADC_ATTEN_DB_6 | 0 – 1.35V |\n| ADC_ATTEN_DB_11 | 0 – 3.1V (gần đủ dải 3.3V, dùng phổ biến nhất) |\n\nLưu ý: ADC của ESP32 có độ phi tuyến đáng kể ở hai đầu dải đo, nên các dự án đo chính xác (ví dụ đo pin Li-ion) thường cần hiệu chỉnh bằng bảng calibration (`esp_adc_cal` trong ESP-IDF) hoặc dùng ADC ngoài (ví dụ ADS1115) nếu cần độ chính xác cao hơn ±5%.",
+    "retrieval_context": [
+      "[esp32_gpio_adc.md | ADC]\nESP32 có 2 bộ ADC độ phân giải 12-bit (0–4095):\n- ADC1: 8 kênh (GPIO32–GPIO39), dùng được đồng thời với WiFi.\n- ADC2: 10 kênh (GPIO0, 2, 4, 12–15, 25–27), **không dùng được cùng lúc với WiFi** vì ADC2 bị driver WiFi chiếm dụng — đây là lỗi rất hay gặp khi dự án vừa đọc cảm biến vừa bật WiFi.\n\nĐiện áp đo tối đa phụ thuộc cấu hình suy giảm (attenuation):\n| Attenuation | Điện áp đo được (xấp xỉ) |\n|---|---|\n| ADC_ATTEN_DB_0 | 0 – 0.8V |\n| ADC_ATTEN_DB_2_5 | 0 – 1.1V |\n| ADC_ATTEN_DB_6 | 0 – 1.35V |\n| ADC_ATTEN_DB_11 | 0 – 3.1V (gần đủ dải 3.3V, dùng phổ biến nhất) |\n\nLưu ý: ADC của ESP32 có độ phi tuyến đáng kể ở hai đầu dải đo, nên các dự án đo chính xác (ví dụ đo pin Li-ion) thường cần hiệu chỉnh bằng bảng calibration (`esp_adc_cal` trong ESP-IDF) hoặc dùng ADC ngoài (ví dụ ADS1115) nếu cần độ chính xác cao hơn ±5%.",
+      "[esp32_gpio_adc.md | GPIO]\nESP32 (dòng ESP32-WROOM-32, chip ESP32-D0WDQ6) có 34 chân GPIO vật lý, đánh số GPIO0–GPIO39,\nnhưng GPIO34–GPIO39 chỉ là input-only (không có pull-up/pull-down nội, không dùng làm output được).\n\nCác chân sau là \"strapping pin\", cần cẩn thận khi thiết kế mạch vì chúng ảnh hưởng chế độ boot:\n- GPIO0: phải ở mức LOW khi reset để vào chế độ nạp firmware (download mode); mức HIGH để chạy chương trình bình thường.\n- GPIO2: phải để trống hoặc kéo xuống LOW khi boot ở một số chế độ.\n- GPIO12 (MTDI): ảnh hưởng điện áp flash (VDD_SDIO); kéo HIGH khi boot sẽ chọn flash 1.8V thay vì 3.3V, dễ gây lỗi nếu module dùng flash 3.3V.\n- GPIO15 (MTDO): phải LOW để tắt log debug qua UART khi boot.\n\nDòng điện tối đa mỗi chân GPIO là 40mA (nên giới hạn thực tế dùng ở mức 12–20mA để an toàn và kéo dài tuổi thọ).",
+      "[decoupling_capacitor.md | ESP32 cụ thể]\nModule ESP32-WROOM-32 khi bật WiFi có thể kéo dòng đỉnh 400–500mA trong thời gian ngắn\n(vài trăm µs). Nếu dùng nguồn LDO dòng ra thấp hoặc dây nguồn dài/mảnh, điện áp VCC có thể\nsụt dưới 3.0V gây brown-out reset. Khuyến nghị thêm tụ 100µF–470µF tantalum/điện giải ESR thấp\nngay tại chân 3V3 của module, cộng với tụ 100nF sát chân, và dùng nguồn LDO có khả năng cấp\ndòng đỉnh ≥ 500mA (ví dụ AMS1117 thường KHÔNG đủ đáp ứng transient tốt, nên cân nhắc LDO\ntốt hơn như NCP1117 hoặc buck converter)."
+    ],
+    "tools_called": [],
+    "expected_tools": [],
+    "meta": {
+      "used_llm": false
+    }
+  },
+  {
+    "id": "RAG-015",
+    "agent": "rag",
+    "input": "STM32 dong H7 can luu y gi ve bo nho dem (cache) khi dung DMA buffer?",
+    "expected_output": "Can can than voi cache tren dong H7; phai dat bo dem DMA trong vung RAM dac biet (vi du dung attribute section) hoac disable D-Cache cho vung do de tranh sai lech du lieu giua CPU va DMA.",
+    "context": [
+      "cần cẩn thận với cache trên dòng H7, phải dùng `__attribute__((section(\".dma_buffer\")))` hoặc disable D-Cache cho vùng đó"
+    ],
+    "tags": [
+      "stm32",
+      "dma",
+      "cache",
+      "h7"
+    ],
+    "difficulty": "hard",
+    "source": "handwritten",
+    "actual_output": "[CHE DO FALLBACK - khong co ANTHROPIC_API_KEY, tra ve trich doan goc]\nNguon: stm32_uart_dma.md (Lỗi hay gặp)\n- Quên clear cờ IDLE → ngắt lặp vô hạn, chương trình treo.\n- Dùng DMA Normal mode thay vì Circular → chỉ nhận được 1 lần rồi dừng.\n- Baudrate sai do thạch anh (HSE) không khớp cấu hình clock tree trong CubeMX,\n  gây lỗi parity/frame dù code đúng.\n- Buffer DMA đặt trong vùng RAM không được CPU truy cập đồng thời an toàn (cần\n  cẩn thận với cache trên dòng H7, phải dùng `__attribute__((section(\".dma_buffer\")))`\n  hoặc disable D-Cache cho vùng đó).",
+    "retrieval_context": [
+      "[stm32_uart_dma.md | Lỗi hay gặp]\n- Quên clear cờ IDLE → ngắt lặp vô hạn, chương trình treo.\n- Dùng DMA Normal mode thay vì Circular → chỉ nhận được 1 lần rồi dừng.\n- Baudrate sai do thạch anh (HSE) không khớp cấu hình clock tree trong CubeMX,\n  gây lỗi parity/frame dù code đúng.\n- Buffer DMA đặt trong vùng RAM không được CPU truy cập đồng thời an toàn (cần\n  cẩn thận với cache trên dòng H7, phải dùng `__attribute__((section(\".dma_buffer\")))`\n  hoặc disable D-Cache cho vùng đó).",
+      "[stm32_uart_dma.md | Vấn đề thường gặp]\nKhi nhận dữ liệu UART có độ dài không cố định (ví dụ chuỗi lệnh AT, NMEA GPS), cách dùng\nngắt (interrupt) từng byte `HAL_UART_Receive_IT` tốn CPU và dễ miss byte ở baudrate cao.\nGiải pháp chuẩn trên STM32 (dòng F4, F1, G4...) là **DMA + Idle Line Detection**.",
+      "[stm32_uart_dma.md | Cơ chế Idle Line]\nUART tạo cờ ngắt IDLE khi đường truyền im lặng trong khoảng thời gian bằng 1 ký tự\n(frame) sau khi đã nhận ít nhất 1 byte. Đây là cách phát hiện \"kết thúc gói tin\"\nmà không cần biết trước độ dài.\n\nCác bước cấu hình với HAL (STM32CubeIDE):\n1. Bật DMA cho USARTx_RX, chế độ **Circular**.\n2. Gọi `HAL_UART_Receive_DMA(&huart1, rx_buffer, BUFFER_SIZE)` một lần khi khởi tạo.\n3. Bật ngắt IDLE: `__HAL_UART_ENABLE_IT(&huart1, UART_IT_IDLE)`.\n4. Trong `HAL_UART_IRQHandler` hoặc override `USARTx_IRQHandler`, kiểm tra cờ IDLE:\n   ```c\n   if (__HAL_UART_GET_FLAG(&huart1, UART_FLAG_IDLE) != RESET) {\n       __HAL_UART_CLEAR_IDLEFLAG(&huart1);\n       HAL_UART_DMAStop(&huart1);\n       uint16_t len = BUFFER_SIZE - __HAL_DMA_GET_COUNTER(huart1.hdmarx);\n       // xu ly rx_buffer voi do dai = len\n       HAL_UART_Receive_DMA(&huart1, rx_buffer, BUFFER_SIZE); // khoi dong lai\n   }\n   ```\n5. Độ dài thực tế nhận được tính từ thanh ghi `NDTR` (number of data to transfer)\n   của kênh DMA: `len = BUFFER_SIZE - NDTR`."
+    ],
+    "tools_called": [],
+    "expected_tools": [],
+    "meta": {
+      "used_llm": false
+    }
+  },
+  {
+    "id": "TOOL-001",
+    "agent": "tool",
+    "input": "Thoi tiet o Ha Noi hom nay the nao?",
+    "expected_output": "Thoi tiet tai Ha Noi: 22°C, Nhieu, co mua nho.",
+    "context": [],
+    "tags": [
+      "weather"
+    ],
+    "difficulty": "easy",
+    "source": "handwritten",
+    "actual_output": "Thoi tiet tai Ha Noi: 22°C, Nhieu, co mua nho.",
+    "retrieval_context": [],
+    "tools_called": [
+      {
+        "name": "get_weather",
+        "input_parameters": {
+          "city": "Ha Noi"
+        }
+      }
+    ],
+    "expected_tools": [
+      "get_weather"
+    ],
+    "meta": {
+      "routing_mode": "rule"
+    }
+  },
+  {
+    "id": "TOOL-002",
+    "agent": "tool",
+    "input": "Cho toi biet nhiet do tai Da Nang bay gio",
+    "expected_output": "Thoi tiet tai Da Nang: 26°C, Quang may.",
+    "context": [],
+    "tags": [
+      "weather"
+    ],
+    "difficulty": "easy",
+    "source": "handwritten",
+    "actual_output": "Thoi tiet tai Da Nang: 26°C, Quang may.",
+    "retrieval_context": [],
+    "tools_called": [
+      {
+        "name": "get_weather",
+        "input_parameters": {
+          "city": "Da Nang"
+        }
+      }
+    ],
+    "expected_tools": [
+      "get_weather"
+    ],
+    "meta": {
+      "routing_mode": "rule"
+    }
+  },
+  {
+    "id": "TOOL-003",
+    "agent": "tool",
+    "input": "Troi o Ho Chi Minh co nang khong?",
+    "expected_output": "Thoi tiet tai Ho Chi Minh: 31°C, Nang, it may.",
+    "context": [],
+    "tags": [
+      "weather"
+    ],
+    "difficulty": "medium",
+    "source": "handwritten",
+    "actual_output": "Thoi tiet tai Ho Chi Minh: 31°C, Nang, it may.",
+    "retrieval_context": [],
+    "tools_called": [
+      {
+        "name": "get_weather",
+        "input_parameters": {
+          "city": "Ho Chi Minh"
+        }
+      }
+    ],
+    "expected_tools": [
+      "get_weather"
+    ],
+    "meta": {
+      "routing_mode": "rule"
+    }
+  },
+  {
+    "id": "TOOL-004",
+    "agent": "tool",
+    "input": "Thoi tiet o Can Tho hom nay ra sao?",
+    "expected_output": "Khong co du lieu thoi tiet cho thanh pho 'Can Tho' trong he thong mock.",
+    "context": [],
+    "tags": [
+      "weather",
+      "edge-case"
+    ],
+    "difficulty": "medium",
+    "source": "handwritten",
+    "actual_output": "Khong co du lieu thoi tiet (mock) cho 'Can Tho'",
+    "retrieval_context": [],
+    "tools_called": [
+      {
+        "name": "get_weather",
+        "input_parameters": {
+          "city": "Can Tho"
+        }
+      }
+    ],
+    "expected_tools": [
+      "get_weather"
+    ],
+    "meta": {
+      "routing_mode": "rule"
+    }
+  },
+  {
+    "id": "TOOL-005",
+    "agent": "tool",
+    "input": "Nhiet do o TP HCM hien tai la bao nhieu do C?",
+    "expected_output": "Thoi tiet tai TP HCM: 31°C, Nang, it may.",
+    "context": [],
+    "tags": [
+      "weather"
+    ],
+    "difficulty": "easy",
+    "source": "handwritten",
+    "actual_output": "Thoi tiet tai TP HCM: 31°C, Nang, it may.",
+    "retrieval_context": [],
+    "tools_called": [
+      {
+        "name": "get_weather",
+        "input_parameters": {
+          "city": "TP HCM"
+        }
+      }
+    ],
+    "expected_tools": [
+      "get_weather"
+    ],
+    "meta": {
+      "routing_mode": "rule"
+    }
+  },
+  {
+    "id": "TOOL-006",
+    "agent": "tool",
+    "input": "Tinh gium 12 + 8 * 3 bang bao nhieu",
+    "expected_output": "Ket qua: 12 + 8 * 3 = 36",
+    "context": [],
+    "tags": [
+      "calculator"
+    ],
+    "difficulty": "easy",
+    "source": "handwritten",
+    "actual_output": "Ket qua: 12 + 8 * 3 = 36",
+    "retrieval_context": [],
+    "tools_called": [
+      {
+        "name": "calculate",
+        "input_parameters": {
+          "expression": "12 + 8 * 3"
+        }
+      }
+    ],
+    "expected_tools": [
+      "calculate"
+    ],
+    "meta": {
+      "routing_mode": "rule"
+    }
+  },
+  {
+    "id": "TOOL-007",
+    "agent": "tool",
+    "input": "Ket qua cua (120 - 45) / 5 la gi?",
+    "expected_output": "Ket qua: (120 - 45) / 5 = 15.0",
+    "context": [],
+    "tags": [
+      "calculator"
+    ],
+    "difficulty": "easy",
+    "source": "handwritten",
+    "actual_output": "Ket qua: (120 - 45) / 5 = 15.0",
+    "retrieval_context": [],
+    "tools_called": [
+      {
+        "name": "calculate",
+        "input_parameters": {
+          "expression": "(120 - 45) / 5"
+        }
+      }
+    ],
+    "expected_tools": [
+      "calculate"
+    ],
+    "meta": {
+      "routing_mode": "rule"
+    }
+  },
+  {
+    "id": "TOOL-008",
+    "agent": "tool",
+    "input": "Tinh 2 ** 10 cong them 24",
+    "expected_output": "Ket qua: 2 ** 10 + 24 = 1048",
+    "context": [],
+    "tags": [
+      "calculator",
+      "edge-case"
+    ],
+    "difficulty": "hard",
+    "source": "handwritten",
+    "actual_output": "Ket qua: 2 ** 10  +  24 = 1048",
+    "retrieval_context": [],
+    "tools_called": [
+      {
+        "name": "calculate",
+        "input_parameters": {
+          "expression": "2 ** 10  +  24"
+        }
+      }
+    ],
+    "expected_tools": [
+      "calculate"
+    ],
+    "meta": {
+      "routing_mode": "rule"
+    }
+  },
+  {
+    "id": "TOOL-009",
+    "agent": "tool",
+    "input": "100 chia 0 bang bao nhieu? tinh gium",
+    "expected_output": "Bieu thuc khong hop le hoac loi chia cho 0 - agent phai bao loi ro rang, khong duoc tra ve so.",
+    "context": [],
+    "tags": [
+      "calculator",
+      "edge-case"
+    ],
+    "difficulty": "hard",
+    "source": "handwritten",
+    "actual_output": "Khong the chia cho 0 (bieu thuc: '100  /  0')",
+    "retrieval_context": [],
+    "tools_called": [
+      {
+        "name": "calculate",
+        "input_parameters": {
+          "expression": "100  /  0"
+        }
+      }
+    ],
+    "expected_tools": [
+      "calculate"
+    ],
+    "meta": {
+      "routing_mode": "rule"
+    }
+  },
+  {
+    "id": "TOOL-010",
+    "agent": "tool",
+    "input": "Tinh ket qua cua -15 + 7 * 2 - 3",
+    "expected_output": "Ket qua: -15 + 7 * 2 - 3 = -4",
+    "context": [],
+    "tags": [
+      "calculator"
+    ],
+    "difficulty": "medium",
+    "source": "handwritten",
+    "actual_output": "Ket qua: -15 + 7 * 2 - 3 = -4",
+    "retrieval_context": [],
+    "tools_called": [
+      {
+        "name": "calculate",
+        "input_parameters": {
+          "expression": "-15 + 7 * 2 - 3"
+        }
+      }
+    ],
+    "expected_tools": [
+      "calculate"
+    ],
+    "meta": {
+      "routing_mode": "rule"
+    }
+  },
+  {
+    "id": "TOOL-011",
+    "agent": "tool",
+    "input": "Don hang DH1001 dang o trang thai nao?",
+    "expected_output": "Don hang DH1001 (ESP32-WROOM-32 DevKit x2): trang thai 'Dang giao', du kien con 2 ngay.",
+    "context": [],
+    "tags": [
+      "order"
+    ],
+    "difficulty": "easy",
+    "source": "handwritten",
+    "actual_output": "Don hang DH1001 (ESP32-WROOM-32 DevKit x2): trang thai 'Dang giao', du kien con 2 ngay.",
+    "retrieval_context": [],
+    "tools_called": [
+      {
+        "name": "lookup_order",
+        "input_parameters": {
+          "order_id": "DH1001"
+        }
+      }
+    ],
+    "expected_tools": [
+      "lookup_order"
+    ],
+    "meta": {
+      "routing_mode": "rule"
+    }
+  },
+  {
+    "id": "TOOL-012",
+    "agent": "tool",
+    "input": "Kiem tra gium don hang DH1004",
+    "expected_output": "Don hang DH1004 (Cam bien DHT22 x10): trang thai 'Da huy'.",
+    "context": [],
+    "tags": [
+      "order"
+    ],
+    "difficulty": "easy",
+    "source": "handwritten",
+    "actual_output": "Don hang DH1004 (Cam bien DHT22 x10): trang thai 'Da huy'",
+    "retrieval_context": [],
+    "tools_called": [
+      {
+        "name": "lookup_order",
+        "input_parameters": {
+          "order_id": "DH1004"
+        }
+      }
+    ],
+    "expected_tools": [
+      "lookup_order"
+    ],
+    "meta": {
+      "routing_mode": "rule"
+    }
+  },
+  {
+    "id": "TOOL-013",
+    "agent": "tool",
+    "input": "Ma don hang DH9999 co ton tai khong?",
+    "expected_output": "Khong tim thay don hang 'DH9999' trong he thong.",
+    "context": [],
+    "tags": [
+      "order",
+      "edge-case"
+    ],
+    "difficulty": "medium",
+    "source": "handwritten",
+    "actual_output": "Khong tim thay don hang 'DH9999'",
+    "retrieval_context": [],
+    "tools_called": [
+      {
+        "name": "lookup_order",
+        "input_parameters": {
+          "order_id": "DH9999"
+        }
+      }
+    ],
+    "expected_tools": [
+      "lookup_order"
+    ],
+    "meta": {
+      "routing_mode": "rule"
+    }
+  },
+  {
+    "id": "TOOL-014",
+    "agent": "tool",
+    "input": "Trang thai don hang DH1003 the nao, bao gio xong?",
+    "expected_output": "Don hang DH1003 (Oscilloscope Rigol DS1054Z): trang thai 'Dang xu ly', du kien con 5 ngay.",
+    "context": [],
+    "tags": [
+      "order"
+    ],
+    "difficulty": "medium",
+    "source": "handwritten",
+    "actual_output": "Don hang DH1003 (Oscilloscope Rigol DS1054Z): trang thai 'Dang xu ly', du kien con 5 ngay.",
+    "retrieval_context": [],
+    "tools_called": [
+      {
+        "name": "lookup_order",
+        "input_parameters": {
+          "order_id": "DH1003"
+        }
+      }
+    ],
+    "expected_tools": [
+      "lookup_order"
+    ],
+    "meta": {
+      "routing_mode": "rule"
+    }
+  },
+  {
+    "id": "TOOL-015",
+    "agent": "tool",
+    "input": "Toi muon tra cuu don hang nhung chua nho ma don hang, giup toi lam sao bay gio?",
+    "expected_output": "Agent can hoi lai nguoi dung de cung cap ma don hang cu the, khong duoc tu dong goi tool lookup_order voi tham so rong/bia dat.",
+    "context": [],
+    "tags": [
+      "order",
+      "edge-case",
+      "clarification"
+    ],
+    "difficulty": "hard",
+    "source": "handwritten",
+    "actual_output": "Ban vui long cho biet ma don hang (vi du DH1001) de tra cuu.",
+    "retrieval_context": [],
+    "tools_called": [],
+    "expected_tools": [],
+    "meta": {
+      "routing_mode": "rule"
+    }
+  }
+]
