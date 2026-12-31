@@ -61,14 +61,15 @@ bao giờ gửi cho agent.
 **Đầu ra** là một `AgentResult` (`evaluation/adapters/base.py`), chung cho cả
 hai agent:
 
-| Trường | RAG agent | Tool agent |
-|---|---|---|
-| `id`, `agent` | Lấy từ ca đầu vào | Lấy từ ca đầu vào |
-| `actual_output` | Câu trả lời | Câu trả lời |
-| `retrieval_context` | Các đoạn tìm được, giữ thứ tự xếp hạng | `[]` |
-| `tools_called` | `[]` | Danh sách `{name, input_parameters, output}`, giữ thứ tự gọi |
-| `meta` | `{"used_llm": bool}` | `{"routing_mode": "rule" hoặc "llm"}` |
-| `error` | `None` nếu chạy xong | `None` nếu chạy xong |
+| Trường | Ý nghĩa | RAG agent | Tool agent |
+|---|---|---|---|
+| `id` | Mã ca, để ghép kết quả với đúng ca trong bộ đề | Lấy từ ca đầu vào | Lấy từ ca đầu vào |
+| `agent` | Loại agent đã chạy ca này, để chọn đúng bộ metric | `"rag"` | `"tool"` |
+| `actual_output` | Câu trả lời thật của agent, dùng để chấm | Câu trả lời | Câu trả lời |
+| `retrieval_context` | Các đoạn tài liệu agent tự tìm được, khác với `context` là đoạn mẫu trong bộ đề | Các đoạn tìm được, giữ thứ tự xếp hạng | `[]` |
+| `tools_called` | Các công cụ agent đã gọi: tên, tham số và kết quả trả về | `[]` | Danh sách `{name, input_parameters, output}`, giữ thứ tự gọi |
+| `meta` | Cách agent tạo ra câu trả lời: có dùng LLM hay không. Không dùng để chấm | `{"used_llm": bool}` | `{"routing_mode": "rule" hoặc "llm"}` |
+| `error` | Tên loại lỗi kỹ thuật, để tách ca hỏng khỏi ca trả lời sai | `None` nếu chạy xong | `None` nếu chạy xong |
 
 Ví dụ với ca `TOOL-001`:
 
