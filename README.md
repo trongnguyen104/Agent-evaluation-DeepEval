@@ -1,218 +1,238 @@
-# DeepEval Agent Evaluation Pipeline
+# Đánh giá AI Agent bằng DeepEval
 
-Pipeline danh gia 2 AI agent mau (RAG hoi-dap tai lieu + Tool-calling) bang
-[DeepEval](https://deepeval.com) `4.3.7`, gom: agent mau, bo test case viet tay
-+ sinh tu dong (Synthesizer), bo metric chuan, va Reporter xuat Markdown.
+Dự án chấm chất lượng hai AI Agent mẫu bằng [DeepEval](https://deepeval.com) `4.3.7`:
 
-## 1. Cau truc thu muc
+- **RAG agent**: tìm đoạn liên quan trong tài liệu kỹ thuật rồi trả lời.
+- **Tool agent**: chọn một trong ba công cụ (thời tiết, tính toán, tra đơn hàng)
+  rồi trả lời theo kết quả.
 
-```
-.
-├── .env.example              # Mau bien moi truong - copy thanh .env
-├── config.py                 # Nap .env, hang so dung chung (duong dan, nguong metric)
-├── schema.py                 # TestCaseSpec <-> deepeval.dataset.Golden
-├── metrics_config.py         # Dinh nghia bo metric cho RAG agent va Tool agent
-├── offline_stub_model.py     # Model gia (khong goi mang) cho metric deterministic
-│
-├── agents/
-│   ├── rag_agent/
-│   │   ├── retriever.py      # TF-IDF retriever tren data/kb/*.md
-│   │   └── agent.py          # RAG agent (retrieve + generate bang Claude)
-│   └── tool_agent/
-│       ├── tools.py          # 3 tool: get_weather, calculate, lookup_order
-│       └── agent.py          # Tool agent (rule-based hoac LLM native tool-use)
-│
-├── data/
-│   ├── kb/                   # Tai lieu ky thuat nguon cho RAG (markdown)
-│   ├── testcases/
-│   │   ├── handwritten_cases.json   # 30 case viet tay
-│   │   └── run_results.json         # Ket qua chay agent tren 30 case
-│   └── synth/
-│       └── synthetic_goldens.json   # Case sinh tu DeepEval Synthesizer
-│
-├── scripts/
-│   ├── make_handwritten_cases.py    # Sinh 30 case viet tay
-│   ├── run_synthesizer.py           # Sinh them case bang DeepEval Synthesizer
-│   ├── run_agents_on_cases.py       # Chay agent tren cac case, luu actual_output
-│   ├── make_baseline_template.py    # Sinh khung JSON de cham tay baseline
-│   ├── run_reporter.py              # Reporter DAY DU (can OPENAI_API_KEY that)
-│   └── run_reporter_baseline.py     # Reporter OFFLINE (khong can API key nao)
-│
-├── tests/
-│   └── test_agents.py        # Test pytest + assert_test (can OPENAI_API_KEY)
-│
-└── reports/
-    ├── baseline/
-    │   └── manual_scores_20cases.json   # Diem cham TAY 20/30 case (da dien)
-    └── report_*.md            # Bao cao Markdown (sinh tu scripts/run_reporter*.py)
-```
+Hai agent chạy trên cùng một bộ 30 ca kiểm thử. Khi sửa agent, chạy lại bộ ca này
+để biết agent tốt lên hay kém đi.
 
-## 2. Cai dat
+## Chạy nhanh
+
+Cần Python 3.10 trở lên. Các lệnh trong mục này không cần API key.
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
+python -m venv .venv
+source .venv/bin/activate        # Windows PowerShell: .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-cp .env.example .env
-# Mo .env va dien OPENAI_API_KEY (bat buoc cho judge-LLM/Synthesizer),
-# ANTHROPIC_API_KEY (tuy chon, de RAG/Tool agent dung Claude that thay vi fallback)
+
+python agents/rag_agent/agent.py          # hỏi thử RAG agent
+python agents/tool_agent/agent.py         # hỏi thử Tool agent
+python -m pytest tests/test_linh_adapter.py   # test offline
+python scripts/run_reporter_baseline.py   # xuất báo cáo từ điểm chấm tay
 ```
 
-Kiem tra da nap dung `.env` chua:
+Báo cáo nằm ở `reports/report_*.md`.
+
+Nếu Windows báo `UnicodeEncodeError`, chạy `$env:PYTHONUTF8 = "1"` trong
+PowerShell rồi thử lại.
+
+## Kiến trúc
+
+```mermaid
+flowchart LR
+    cases["Bộ đề<br/>TestCaseSpec"] -->|"chỉ gửi input"| adapter["BaseAgentAdapter"]
+    adapter -->|"ask(input)"| agents["RagAgent / ToolAgent"]
+    agents -->|"kết quả riêng"| adapter
+    adapter -->|"AgentResult"| runner["MetricRunner<br/>DeepEval + model chấm"]
+    cases -->|"đáp án mẫu"| runner
+    runner -->|"điểm + lý do"| reporter["Reporter<br/>Markdown"]
+    runner -.-> history["Lịch sử"]
+    history -.-> ui["Streamlit"]
+    agents -.->|"từng bước chạy"| langfuse["Langfuse"]
+```
+
+Đây là kiến trúc đích. Hiện tại trên `main`:
+
+- Đã có: bộ đề, hai agent, `BaseAgentAdapter`, Reporter.
+- Chưa có: `MetricRunner`, Langfuse, lịch sử, Streamlit. Trong lúc chờ,
+  `scripts/run_reporter.py` tự gọi agent và DeepEval, chưa đi qua adapter.
+
+Langfuse chỉ dùng để xem agent chạy sai ở bước nào, không tham gia chấm điểm.
+
+## Quy ước đầu vào, đầu ra
+
+**Đầu vào** là một `TestCaseSpec` (`schema.py`). Adapter chỉ gửi `input` cho
+agent. `expected_output`, `expected_tools` và `context` chỉ dùng để chấm, không
+bao giờ gửi cho agent.
+
+**Đầu ra** là một `AgentResult` (`evaluation/adapters/base.py`), chung cho cả
+hai agent:
+
+| Trường | RAG agent | Tool agent |
+|---|---|---|
+| `id`, `agent` | Lấy từ ca đầu vào | Lấy từ ca đầu vào |
+| `actual_output` | Câu trả lời | Câu trả lời |
+| `retrieval_context` | Các đoạn tìm được, giữ thứ tự xếp hạng | `[]` |
+| `tools_called` | `[]` | Danh sách `{name, input_parameters, output}`, giữ thứ tự gọi |
+| `meta` | `{"used_llm": bool}` | `{"routing_mode": "rule" hoặc "llm"}` |
+| `error` | `None` nếu chạy xong | `None` nếu chạy xong |
+
+Ví dụ với ca `TOOL-001`:
+
+```json
+{
+  "id": "TOOL-001",
+  "agent": "tool",
+  "actual_output": "Thoi tiet tai Ha Noi: 22°C, Nhieu, co mua nho.",
+  "retrieval_context": [],
+  "tools_called": [
+    {
+      "name": "get_weather",
+      "input_parameters": {"city": "Ha Noi"},
+      "output": {
+        "ok": true,
+        "data": {"city": "Ha Noi", "temp_c": 22, "condition": "Nhieu, co mua nho"},
+        "source": "mock"
+      }
+    }
+  ],
+  "meta": {"routing_mode": "rule"},
+  "error": null
+}
+```
+
+**Lỗi** chia hai loại:
+
+- Lỗi kỹ thuật (agent ném exception, ví dụ hết thời gian chờ): `error` là tên
+  loại lỗi, `actual_output` là `None`, còn `retrieval_context`, `tools_called` và
+  `meta` để trống. Ca này không được chấm điểm và các ca sau vẫn chạy tiếp.
+- Lỗi nghiệp vụ (tool trả về `ok: false`, ví dụ chia cho 0): `error` vẫn là
+  `None`, ca này được chấm bình thường.
+
+## Bộ ca kiểm thử
+
+`data/testcases/handwritten_cases.json` có 30 ca viết tay:
+
+| Nhóm | Số ca | Nội dung |
+|---|---|---|
+| RAG | 15 | ESP32 (GPIO, ADC), STM32 (UART, DMA), tụ lọc nguồn |
+| Tool | 15 | Thời tiết, tính toán, tra đơn hàng, mỗi loại 5 ca |
+
+Bộ ca có cả trường hợp khó: chia cho 0, thành phố không có dữ liệu, đơn hàng
+không tồn tại, thiếu mã đơn hàng. Dữ liệu thời tiết và đơn hàng là giả lập.
+
+## Cách chấm
+
+| Agent | Metric | Trả lời câu hỏi |
+|---|---|---|
+| RAG | AnswerRelevancy | Câu trả lời có đúng trọng tâm không? |
+| RAG | Faithfulness | Có bám sát đoạn tìm được, không bịa không? |
+| RAG | ContextualRelevancy | Các đoạn tìm được có liên quan không? |
+| RAG | ContextualPrecision | Đoạn đúng có được xếp trên không? |
+| RAG | ContextualRecall | Các đoạn tìm được có đủ thông tin không? |
+| Tool | ToolCorrectness | Có gọi đúng công cụ không? |
+| Tool | G-Eval Correctness | Nội dung có khớp đáp án mẫu không? |
+
+Một ca đạt khi mọi metric đều đạt ngưỡng, mặc định là `0.7`
+(`METRIC_THRESHOLD`). Danh sách metric nằm ở `metrics_config.py`.
+
+`ToolCorrectness` chỉ so **tên** công cụ, không so tham số. Vì vậy cần xem cùng
+G-Eval và điểm người chấm.
+
+## Chạy với API key
+
+Chép `.env.example` thành `.env` rồi điền key. Không commit file `.env`.
+
+| Biến | Dùng để | Khi để trống |
+|---|---|---|
+| `OPENAI_API_KEY` | Chấm bằng LLM, sinh ca tự động | Hai việc này không chạy được |
+| `ANTHROPIC_API_KEY` | Agent gọi Claude | Agent chạy chế độ đơn giản, xem bên dưới |
+| `OPENWEATHER_API_KEY` | Lấy thời tiết thật | Dùng dữ liệu giả lập |
+| `CONFIDENT_API_KEY` | Lưu kết quả lên Confident AI | Bỏ qua |
+
+Kiểm tra `.env` đã được đọc chưa (key được che khi in ra):
+
 ```bash
-python3 config.py
+python config.py
 ```
 
-## 3. CAN luu y truoc khi chay (da kiem chung thuc te, khong suy doan)
+**Chế độ đơn giản, không có LLM:** RAG agent trả nguyên đoạn đứng đầu. Tool agent
+chọn công cụ theo từ khóa và biểu thức chính quy.
 
-- **Moi metric cua DeepEval 4.3.7, KE CA metric deterministic nhu
-  `ToolCorrectnessMetric`, deu goi `initialize_model()` ngay trong
-  `__init__()`.** Nghia la chi khoi tao 1 metric thoi (chua cham diem) da
-  can mot model object hop le. Neu khong co `OPENAI_API_KEY`, viec khoi tao
-  se nem `DeepEvalError`. Da verify bang traceback that, khong phai suy doan
-  tu tai lieu.
-- Vi vay:
-  - `scripts/run_reporter.py`, `tests/test_agents.py` → **BAT BUOC co
-    `OPENAI_API_KEY` that** (goi judge-LLM qua OpenAI API that su).
-  - `scripts/run_reporter_baseline.py` → **khong can key nao**, vi dung
-    `offline_stub_model.OfflineStubModel` (model gia khong goi mang) lam
-    `model=` cho `ToolCorrectnessMetric(include_reason=False, ...)`. Cach
-    nay AN TOAN cho metric nay vi phan tinh diem cot loi (so khop ten tool)
-    la code thuan Python, khong thuc su goi `model.generate()`. **KHONG**
-    dung stub nay cho AnswerRelevancy/Faithfulness/GEval/ContextualPrecision
-    hay bat ky metric nao can judge-LLM that - diem se vo nghia.
-- `RagAgent` va `ToolAgent` **khong bat buoc** `ANTHROPIC_API_KEY`:
-  - Khong co key → `RagAgent` tra ve nguyen van chunk retrieval (che do
-    "fallback/extractive", khong tong hop lai bang LLM); `ToolAgent` dung
-    router rule-based (regex + tu khoa, khong goi LLM).
-  - Co key → `RagAgent` goi Claude de tong hop cau tra loi tu context;
-    `ToolAgent` dung Claude native tool-use that.
-- DeepEval co gui telemetry ngam ve `us.i.posthog.com`; neu may khong co
-  mang ra ngoai, se thay 1 dong canh bao `PostHog error uploading` o stderr -
-  **vo hai, khong anh huong ket qua**, co the bo qua.
+### Các lệnh
 
-## 4. Quy trinh chay (theo dung thu tu)
+| Lệnh | Việc | Cần `OPENAI_API_KEY` |
+|---|---|---|
+| `python scripts/run_reporter.py --agent all` | Chạy agent, chấm và xuất báo cáo. `--agent` nhận `rag`, `tool`, `all` | Có |
+| `python -m pytest tests/test_agents.py` | Chấm từng ca bằng pytest | Có |
+| `python scripts/run_synthesizer.py` | Sinh thêm ca RAG từ `data/kb/` | Có |
+| `python scripts/run_reporter_baseline.py` | Báo cáo từ điểm chấm tay và ToolCorrectness | Không |
+| `python scripts/run_agents_on_cases.py --output ket_qua.json` | Chạy agent, lưu câu trả lời | Không |
+| `python scripts/make_baseline_template.py --run-agent --output mau_cham.json` | Tạo mẫu chấm tay mới | Không |
 
-### Buoc 1 - Sinh 30 test case viet tay
-```bash
-python3 scripts/make_handwritten_cases.py
+Ca sinh tự động được lưu ở `data/synth/synthetic_goldens.json` và cần người xem
+lại trước khi dùng.
+
+> **Cẩn thận ghi đè:** nếu bỏ `--output`, `run_agents_on_cases.py` ghi đè
+> `data/testcases/run_results.json`, còn `make_baseline_template.py` ghi đè file
+> điểm đã chấm tay.
+
+## Kết quả chấm tay
+
+Chấm trên câu trả lời của agent khi chưa có LLM, 20 trong 30 ca:
+
+| Agent | Số ca đã chấm | Đạt | Điểm trung bình |
+|---|---|---|---|
+| RAG | 8/15 | 6 | 0.706 |
+| Tool | 12/15 | 11 | 0.933 |
+| **Tổng** | **20/30** | **17** | **0.843** |
+
+- RAG điểm thấp hơn vì agent trả nguyên cả đoạn dài thay vì trả lời ngắn gọn.
+- `TOOL-004` được chấm trên câu trả lời cũ, khi agent đọc nhầm "Can Tho" thành
+  "Can Tho hom". Lỗi này đã sửa nhưng điểm chưa được chấm lại.
+
+Dữ liệu nằm ở `reports/baseline/manual_scores_20cases.json`.
+
+## Test và CI
+
+CI chạy khi mở pull request và khi có thay đổi trên `main`. CI cài lại thư viện
+trên Python 3.11 rồi chạy `tests/test_linh_adapter.py`, không cần API key.
+
+CI kiểm tra phần kết nối, **không** chấm chất lượng agent. `tests/test_agents.py`
+gọi LLM thật nên không chạy trong CI.
+
+## Cấu trúc thư mục
+
 ```
-Sinh `data/testcases/handwritten_cases.json`: 15 case RAG (dua tren
-`data/kb/*.md`) + 15 case Tool (weather/calculate/lookup_order), deu ca 3
-muc do kho (easy/medium/hard), co ca edge-case (chia cho 0, thanh pho khong
-co du lieu, ma don hang khong ton tai, thieu tham so...).
-
-### Buoc 2 - (Tuy chon) Sinh them case bang Synthesizer
-```bash
-# CAN OPENAI_API_KEY that
-python3 scripts/run_synthesizer.py --num-goldens 5
-```
-Sinh `data/synth/synthetic_goldens.json` tu tai lieu trong `data/kb/*.md`.
-**Luu y**: Synthesizer chi sinh `input + expected_output + context`, KHONG
-sinh `actual_output` (do la viec cua agent that). File sinh ra can nguoi
-xem lai truoc khi dung chinh thuc (da ghi `source="synthetic"` va canh bao
-trong `notes` de de phan biet voi case viet tay).
-
-### Buoc 3 - Chay agent tren bo test case
-```bash
-python3 scripts/run_agents_on_cases.py --source handwritten
-# hoac --source synthetic / --source all
-```
-Chay dung agent (RAG hoac Tool) cho tung case, luu ket qua (actual_output,
-retrieval_context, tools_called) vao `data/testcases/run_results.json`.
-
-### Buoc 4a - Chay test pytest chinh thuc (can OPENAI_API_KEY that)
-```bash
-export OPENAI_API_KEY=sk-...
-pytest tests/test_agents.py -v
-# hoac dung CLI cua DeepEval (co log/report rieng):
-deepeval test run tests/test_agents.py
+agents/
+  rag_agent/          RAG agent và bộ tìm tài liệu TF-IDF
+  tool_agent/         Tool agent và ba công cụ
+data/
+  kb/                 tài liệu nguồn cho RAG agent
+  testcases/          30 ca viết tay và câu trả lời đã lưu
+evaluation/adapters/  BaseAgentAdapter, AgentResult
+reports/baseline/     điểm chấm tay
+scripts/              sinh ca, chạy agent, xuất báo cáo
+tests/                test offline và test cần API key
+config.py             đọc .env, đường dẫn, ngưỡng
+metrics_config.py     danh sách metric của từng agent
+offline_stub_model.py model giả, để chạy ToolCorrectness không cần key
+schema.py             TestCaseSpec và chuyển đổi sang Golden của DeepEval
 ```
 
-### Buoc 4b - Xuat Reporter day du (can OPENAI_API_KEY that)
-```bash
-python3 scripts/run_reporter.py --agent all --source handwritten
-```
-Xuat `reports/report_YYYYMMDD_HHMMSS.md` gom: tong quan theo agent/do kho,
-diem trung binh theo tung metric (7 metric: AnswerRelevancy, Faithfulness,
-ContextualRelevancy/Precision/Recall cho RAG; ToolCorrectness, GEval-Correctness
-cho Tool), bang chi tiet moi case x moi metric, va chi tiet cac case FAIL
-kem ly do tu judge-LLM.
+## Ghi chú kỹ thuật
 
-### Buoc 4c - Xuat Reporter offline (khong can key nao)
-```bash
-python3 scripts/run_reporter_baseline.py
-```
-Dung ngay ca khi chua co `OPENAI_API_KEY`: tong hop diem **cham tay** 20/30
-case (da chua san trong `reports/baseline/manual_scores_20cases.json`) +
-ket qua `ToolCorrectnessMetric` deterministic, kem bang **doi chieu** nguoi
-cham vs metric tu dong de kiem tra do tin cay cua metric.
+- **TF-IDF thay cho vector database:** tài liệu còn ít nên cách này đủ dùng, chạy
+  offline và không cần embedding API.
+- **`calculate` không dùng `eval()`:** biểu thức được đọc bằng `ast` và chỉ cho
+  phép một số phép toán, để không chạy mã lạ từ người dùng.
+- **`Golden` của DeepEval không có trường `tags`, `difficulty`:** hai thông tin này
+  được lưu trong `additional_metadata`.
+- **Metric nào của DeepEval cũng cần model khi khởi tạo**, kể cả
+  `ToolCorrectnessMetric`. Vì vậy báo cáo offline dùng `OfflineStubModel`. Không
+  dùng model giả này cho metric cần LLM chấm, điểm sẽ vô nghĩa.
+- **DeepEval gửi dữ liệu sử dụng ẩn danh.** Đặt `DEEPEVAL_TELEMETRY_OPT_OUT=YES` để
+  tắt.
 
-### Buoc 5 - (Tuy chon) Tao lai baseline cham tay tu dau
-```bash
-python3 scripts/make_baseline_template.py --run-agent
-# -> sinh khung JSON voi actual_output THAT (goi agent that), con
-#    human_pass/human_score/human_notes de trong (null) de dien tay.
-# Sau khi dien xong, chay lai Buoc 4c de tong hop.
-```
+## Hạn chế hiện tại
 
-## 5. Ket qua baseline hien tai (da cham tay, xem reports/baseline/)
-
-Tren 20/30 case (8 RAG + 12 Tool, uu tien lay het cac edge-case):
-- **17/20 pass (85.0%)**, diem trung binh **0.843**
-- RAG: 6/8 pass (75.0%), diem TB 0.706 - **thap hon Tool vi moi truong chay
-  thu KHONG co `ANTHROPIC_API_KEY`**, nen RAG agent chay o che do fallback
-  (tra ve nguyen van chunk retrieval thay vi cau tra loi duoc LLM tong hop
-  lai ngan gon). Thong tin tra ve van DUNG (khong bia dat), chi khong "di
-  thang vao trong tam" nhu mot cau tra loi da duoc tong hop.
-- Tool: 11/12 pass (91.7%), diem TB 0.933.
-- **Qua trinh cham tay da phat hien 2 bug that** trong `ToolAgent` (router
-  rule-based), ca 2 da duoc sua va verify lai khong gay regression:
-  1. Regex tinh toan bat thieu dau `-` dau bieu thuc am, thieu dau `(` mo
-     dau, va khong xu ly dung truong hop "chia cho 0" (dang chu, khong co
-     ky hieu `/`).
-  2. Tham so `city` cho tool `get_weather` bi dinh them tu hoi ("Can Tho
-     hom" thay vi "Can Tho") khi ten thanh pho khong nam trong whitelist
-     da biet truoc - sua bang co che loai bo "stop-word" o cuoi cum thay vi
-     chi loai cum co dinh.
-- Bang "doi chieu nguoi cham vs ToolCorrectnessMetric" cho thay ty le khop
-  11/12 (91.7%); case khong khop (TOOL-004) la vi `ToolCorrectnessMetric`
-  mac dinh **chi** kiem tra ten tool co goi dung khong, KHONG kiem tra
-  `input_parameters` - nen metric nay khong phat hien duoc bug sai tham so
-  o tren. Day la vi du cu the cho thay vi sao van can nguoi cham tay, chua
-  the thay the hoan toan bang metric tu dong.
-
-## 6. Cac quyet dinh thiet ke dang luu y
-
-- **`Golden` (deepeval.dataset.Golden) khong co san field `tags`/`difficulty`.**
-  Du lieu nay duoc luu trong `additional_metadata` (xem `schema.py`) de
-  khong pha schema goc cua DeepEval, van tuong thich voi moi ham nhan
-  `Golden` chuan.
-- **RAG agent dung TF-IDF (scikit-learn)**, khong dung vector DB/embedding
-  API ngoai, de chay offline hoan toan o buoc retrieval; chi phan generate
-  (tong hop cau tra loi) moi can `ANTHROPIC_API_KEY`.
-- **Tool `calculate` dung AST parser rieng (`ast.parse` + whitelist
-  operator)**, KHONG dung `eval()` tho, de tranh remote code execution tu
-  input nguoi dung.
-- **`ToolAgent` co 2 che do**: rule-based (mac dinh, khong can API key, du
-  dung cho CI/demo nhanh) va LLM native tool-use that qua Claude (can
-  `ANTHROPIC_API_KEY`, chinh xac hon voi cau hoi phuc tap/khong theo mau
-  co dinh).
-
-## 7. Han che da biet (chua xu ly, de ngo y)
-
-- Router rule-based cua `ToolAgent` dua tren regex/tu khoa tieng Viet khong
-  dau - khong the dam bao đung 100% voi moi cach dien dat, dac biet voi ten
-  rieng khong nam trong danh sach da biet truoc (`_KNOWN_CITIES_NO_ACCENT`).
-  Day la ly do nen uu tien che do LLM native tool-use (`ANTHROPIC_API_KEY`)
-  cho moi truong production that.
-- `scripts/run_reporter.py` (ban day du) **chua duoc chay thanh cong voi
-  judge-LLM that** trong qua trinh phat trien o day, vi moi truong sandbox
-  khong duoc phep goi mang ra `api.openai.com`. Da verify cau truc code
-  chay dung toi dung buoc goi mang (fail voi `openai.APIConnectionError`,
-  khong phai loi code). Can chay thu lai o moi truong co mang that truoc
-  khi dua vao CI chinh thuc.
-- Synthesizer (`scripts/run_synthesizer.py`) da viet dung API nhung **chua
-  chay thu that** (cung vi ly do khong co mang/API key trong moi truong
-  phat trien). Can nguoi dung tu chay va kiem tra chat luong case sinh ra
-  truoc khi dung.
+- Agent chưa chạy với LLM thật. Model `claude-sonnet-4-5` trong code đã
+  [ngừng hoạt động từ 30/11/2026](https://platform.claude.com/docs/en/about-claude/model-deprecations),
+  cần đổi model trước khi dùng `ANTHROPIC_API_KEY`.
+- Khi không có LLM, Tool agent chỉ nhận từ khóa **không dấu** cho thời tiết và
+  tính toán, ví dụ "Thoi tiet o Ha Noi".
+- `run_reporter.py` và `run_synthesizer.py` chưa được chạy trọn vẹn với OpenAI.
+- Tùy chọn `--num-goldens` của `run_synthesizer.py` chưa có tác dụng.
